@@ -1,0 +1,116 @@
+#!/bin/sh
+# Run after datapart stop, before the final umount -a -r.
+# Never treat a failed or lazy unmount as a successful shutdown.
+set -eu
+
+log() {
+    { printf '<6>brickby-shutdown: %s\n' "$*" > /dev/kmsg; } 2>/dev/null || :
+}
+
+# A card is quiet only if its sole remaining mount is the read-only root.
+# Use kernel device IDs, not mount-source names (which may be aliases).
+card_is_quiet() {
+    table=$1
+    block=$2
+
+    [ -r "$table" ] || return 1
+
+    # Slot A is present in both legacy and A/B installations.
+    grep -qx 'PARTNAME=plastron-root' \
+        "$block/mmcblk0p2/uevent" || return 1
+
+    root_a=$(cat "$block/mmcblk0p2/dev") || return 1
+    [ -n "$root_a" ] || return 1
+
+    # Partition 3 is a root only on an A/B installation.
+    root_b=
+    if grep -qx 'PARTNAME=plastron-root-b' \
+        "$block/mmcblk0p3/uevent" 2>/dev/null; then
+        root_b=$(cat "$block/mmcblk0p3/dev") || return 1
+        [ -n "$root_b" ] || return 1
+        [ "$root_a" != "$root_b" ] || return 1
+    fi
+
+    [ -r "$block/mmcblk0p3/dev" ] &&
+        [ -r "$block/mmcblk0p4/dev" ] || return 1
+
+    ids=$(cat "$block/mmcblk0/dev") || return 1
+    [ -n "$ids" ] || return 1
+
+    for p in "$block"/mmcblk0p*; do
+        id=$(cat "$p/dev") || return 1
+        [ -n "$id" ] || return 1
+        ids="$ids $id"
+    done
+
+    awk -v ids="$ids" -v a="$root_a" -v b="$root_b" '
+        BEGIN {
+            n = split(ids, x, /[[:space:]]+/)
+            for (i = 1; i <= n; i++) card[x[i]] = 1
+        }
+
+        $5 == "/" || $3 in card {
+            squash = 0
+            for (i = 7; i < NF; i++) {
+                if ($i == "-") {
+                    squash = ($(i + 1) == "squashfs")
+                    break
+                }
+            }
+
+            allowed = ($3 == a || (b != "" && $3 == b))
+
+            if (allowed && $4 == "/" && $5 == "/" &&
+                $6 ~ /(^|,)ro(,|$)/ && squash) {
+                seen++
+            } else {
+                bad = 1
+            }
+        }
+
+        END { exit !(seen == 1 && !bad) }
+    ' "$table"
+}
+
+main() {
+    # Existing datapart stop has already saved the random seed and attempted
+    # normal unmount of the games volume. Do not bypass that service.
+    sync || { log 'sync failed; no vibration'; return 1; }
+    if awk '$5 == "/var/lib/state" {found=1} END {exit !found}' /proc/self/mountinfo; then
+        n=0
+        until umount /var/lib/state 2>/dev/null; do
+            n=$((n + 1))
+            if [ "$n" -ge 20 ]; then
+                log 'state still mounted; no vibration'
+                return 1
+            fi
+            usleep 50000
+        done
+    fi
+    sync || { log 'final sync failed; no vibration'; return 1; }
+    if ! card_is_quiet /proc/self/mountinfo /sys/class/block; then
+        log 'SD mounts not verified quiet; no vibration'
+        return 1
+    fi
+
+    GPIO=/sys/class/gpio
+    MOTOR=$GPIO/gpio227
+    if [ -e "$MOTOR" ]; then
+        log 'motor GPIO already owned; no vibration'
+        return 1
+    fi
+    if ! echo 227 > "$GPIO/export"; then
+        log 'motor GPIO export failed; no vibration'
+        return 1
+    fi
+    trap 'echo 0 > "$MOTOR/value" 2>/dev/null || :; echo 227 > "$GPIO/unexport" 2>/dev/null || :' EXIT
+    trap 'exit 1' HUP INT TERM
+    [ "$(cat "$MOTOR/active_low")" = 0 ] || return 1
+    echo low > "$MOTOR/direction" || return 1
+    echo 1 > "$MOTOR/value" || return 1
+    usleep 150000 || return 1
+    echo 0 > "$MOTOR/value" || return 1
+    log 'storage unmounted; confirmation pulse completed'
+}
+
+main "$@"

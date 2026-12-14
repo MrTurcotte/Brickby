@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 384" fill="#F3B61F">
+  <title>TurboGrafx-16 TurboPad</title>
+  <path fill-rule="evenodd" d="M47 103h290l20 16v145l-17 17H44l-17-17V119Zm57 49a44 44 0 1 0 0 88 44 44 0 1 0 0-88Zm155 42a21 21 0 1 0 0 42 21 21 0 1 0 0-42Zm58 0a21 21 0 1 0 0 42 21 21 0 1 0 0-42Z"/>
+  <path fill="#36013F" d="M95 172h18v15h15v18h-15v15H95v-15H80v-18h15Z"/>
+  <g fill="#36013F"><rect x="239" y="147" width="40" height="14" rx="5"/><rect x="297" y="147" width="40" height="14" rx="5"/><rect x="163" y="221" width="22" height="8" rx="4"/><rect x="192" y="221" width="22" height="8" rx="4"/></g></svg>

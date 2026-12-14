@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 384" fill="#F3B61F">
+  <title>Original Game Boy</title>
+  <path fill-rule="evenodd" d="M96 37h192a12 12 0 0 1 12 12v234c0 46-29 67-64 67H91a7 7 0 0 1-7-7V49a12 12 0 0 1 12-12Zm47 35v99h99V72Zm-8 132v17h-17v23h17v17h23v-17h17v-23h-17v-17Zm89 25a14 14 0 1 0 0 28 14 14 0 1 0 0-28Zm36-22a14 14 0 1 0 0 28 14 14 0 1 0 0-28Z"/>
+  <g fill="none" stroke="#36013F" stroke-width="8" stroke-linecap="round"><path d="M106 65v116h164V65"/><path d="m190 284 15-8m8 15 15-8m8 35 25-14m-13 26 25-14"/></g></svg>

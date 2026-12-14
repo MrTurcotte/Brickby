@@ -1,0 +1,62 @@
+#!/bin/sh
+# Brickby persistent state is an operating system resource,
+# independent of optional networking services.
+
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+STATE=/var/lib/state
+
+report() {
+    printf 'brickby-state: %s\n' "$*" > /dev/kmsg
+}
+
+start() {
+    dev=
+    count=0
+
+    for p in /sys/class/block/mmcblk0p*; do
+        grep -qx 'PARTNAME=plastron-state' \
+            "$p/uevent" 2>/dev/null || continue
+
+        dev="/dev/${p##*/}"
+        count=$((count + 1))
+    done
+
+    if [ "$count" -ne 1 ] || [ ! -b "$dev" ]; then
+        report "state partition unavailable or ambiguous"
+        return 1
+    fi
+
+    if awk -v path="$STATE" '
+        $2 == path { found=1 }
+        END { exit !found }
+    ' /proc/mounts; then
+
+        if awk -v path="$STATE" -v dev="$dev" '
+            $1 == dev && $2 == path && $3 == "ext4" &&
+            $4 ~ /^rw(,|$)/ { valid=1 }
+            END { exit !valid }
+        ' /proc/mounts; then
+            return 0
+        fi
+
+        report "unexpected existing state mount"
+        return 1
+    fi
+
+    if ! mount -t ext4 -o noatime,nosuid,nodev \
+        "$dev" "$STATE"; then
+
+        report "state mount failed"
+        return 1
+    fi
+
+    report "mounted $dev independently of SSH"
+
+    return 0
+}
+
+case "$1" in
+    start) start ;;
+    *) exit 1 ;;
+esac

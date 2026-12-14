@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 384" fill="#F3B61F">
+  <title>Original Game Boy Advance</title>
+  <path fill-rule="evenodd" d="M31 129l53-24h216l53 24c15 7 22 20 20 38l-7 55c-4 29-25 45-51 45H69c-26 0-47-16-51-45l-7-55c-2-18 5-31 20-38Zm85 8v99h152v-99Zm-63 26v18H35v20h18v18h20v-18h18v-20H73v-18Zm251 26a13 13 0 1 0 0 26 13 13 0 1 0 0-26Zm34-17a13 13 0 1 0 0 26 13 13 0 1 0 0-26Z"/>
+  <g fill="#36013F"><path d="M40 139l42-18 4 8-42 18Zm304 0-42-18-4 8 42 18Z"/><rect x="53" y="239" width="20" height="6" rx="3"/><rect x="79" y="239" width="20" height="6" rx="3"/><path d="M290 233h35v6h-35Zm0 12h31v6h-31Z"/></g></svg>

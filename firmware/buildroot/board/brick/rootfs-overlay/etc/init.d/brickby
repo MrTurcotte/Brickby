@@ -1,0 +1,53 @@
+#!/bin/sh
+# Start the application built into the active slot. Only data directories
+# and license notices may be provisioned on the shared card.
+CARD=/mnt/SDCARD
+SEED=/usr/share/tortos/card
+APP=$SEED/Brickby
+PID=/tmp/brickby-loop.pid
+
+report() {
+	printf 'brickby: %s\n' "$*" > /dev/kmsg
+}
+
+provision() {
+	for name in Bios Roms Saves Music Audiobooks Licenses; do
+		if [ ! -e "$CARD/$name" ] && [ ! -L "$CARD/$name" ]; then
+			cp -Rn "$SEED/$name" "$CARD/" || return 1
+		fi
+		[ -d "$CARD/$name" ] && [ ! -L "$CARD/$name" ] || return 1
+	done
+}
+
+start() {
+	if ! grep -q " $CARD " /proc/mounts; then
+		report "games partition is not mounted at $CARD"
+		return 1
+	fi
+	if [ ! -f "$APP/launch.sh" ] || [ ! -x "$APP/brickby.elf" ] ||
+	   [ ! -s "$APP/VERSION" ]; then
+		report "active root has an incomplete application at $APP"
+		return 1
+	fi
+	provision || { report "could not provision data directories at $CARD"; return 1; }
+	(
+		cd "$APP" || { report "cannot change working directory to $APP"; exit 1; }
+		if pidof ab08-wdt-wait >/dev/null; then
+			export BRICKBY_TRIAL=1
+		fi
+		exec sh ./launch.sh
+	) < /dev/null > /dev/null 2>&1 &
+	printf '%s\n' "$!" > "$PID"
+}
+
+stop() {
+	[ ! -f "$PID" ] || kill "$(cat "$PID")" 2>/dev/null
+	killall -TERM brickby.elf muse diatom 2>/dev/null
+	for i in $(seq 1 20); do pidof diatom > /dev/null || break; sleep 0.1; done
+}
+
+case "$1" in
+	start) start ;;
+	stop) stop ;;
+	*) exit 1 ;;
+esac

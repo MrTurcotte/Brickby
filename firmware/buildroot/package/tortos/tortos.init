@@ -1,0 +1,111 @@
+#!/bin/sh
+# TortOS, from the card's games partition, on both devices. TortOS's own files
+# live there, so it is updated by copying files onto the card.
+#
+# Started by init right after datapart has mounted the card, and in the
+# background: init waits for each sysinit line, and the rest of the
+# boot has nothing TortOS needs, so it carries on beside it.
+#
+# A card with no TortOS on it gets the copy this image carries first: on the
+# first boot of a freshly written card, and again whenever TortOS goes
+# missing from it (the partition wiped from a Mac, an update gone wrong).
+# And a card with an older TortOS than the image's gets it too: the installer's
+# system-only update writes a new image but leaves the card's games partition,
+# TortOS/ included, as it was. Never an older one over a newer, so a TortOS
+# copied onto the card by hand stays until an image newer than it comes.
+#
+# TortOS handles the power button itself (it saves a running game first), so
+# the Pixel 2's powerkey only runs when there is no TortOS on the card to do
+# it. The Brick's power key is the kernel's, and needs nothing.
+CARD=/mnt/SDCARD
+LAUNCH=$CARD/TortOS/launch.sh
+PID=/tmp/tortos-loop.pid
+SEED=/usr/share/tortos/card
+# The image's TortOS version as version_of gives it (below), written in by the
+# build (each board's post-build.sh) so a boot never reads the image's VERSION
+# file: that read cost 5 to 8 ms, the card's 1 ms, as the card's folder has
+# just been read for launch.sh (measured 2026-10-06). Empty in an image built
+# without a version, which then never copies over a card's TortOS.
+SEED_V=
+
+# Only ever adds: TortOS keeps its own state in TortOS/ (where it was, what
+# was playing), and the Roms, Bios and Saves folders may already hold the
+# player's files, so nothing on the card is removed but the one retired file
+# below, and nothing is replaced but TortOS's own files. launch.sh goes last, after a sync, so a copy cut
+# short leaves no launch.sh and the next boot starts it over.
+seed() {
+	mkdir -p "$CARD/TortOS" || return 1
+	for f in "$SEED/TortOS/"* "$SEED/TortOS/".[!.]*; do
+		[ -e "$f" ] || continue
+		[ "${f##*/}" = launch.sh ] && continue
+		cp -R "$f" "$CARD/TortOS/" || return 1
+	done
+	for d in "$SEED/"*; do
+		[ "${d##*/}" = TortOS ] && continue
+		cp -R "$d" "$CARD/" || return 1
+	done
+	# The one file an older TortOS left that this one doesn't: its notice,
+	# which moved to Licenses/TortOS.md in 2.0.0, and which a card updated
+	# from 1.x would otherwise keep beside the new one
+	rm -f "$CARD/TortOS/THIRD-PARTY-LICENSES.md"
+	sync
+	cp "$SEED/TortOS/launch.sh" "$LAUNCH" || return 1
+	sync
+	echo "tortos: TortOS copied onto the card" > /dev/kmsg
+}
+
+# The version in file $1 as one number in $v, 1.4.0 as 1004000, or false
+# when there is no file or it is not a version. Builtins only: this runs at
+# every boot, and a fork costs more than the whole check.
+version_of() {
+	v=
+	[ -f "$1" ] || return 1
+	IFS=. read -r a b c < "$1"
+	case "$a.$b.${c:-0}" in
+	*[!0-9.]* | .* | *..*) return 1 ;;
+	esac
+	v=$((a * 1000000 + b * 1000 + ${c:-0}))
+}
+
+# Whether the image carries a newer TortOS than the card. A card with no
+# version has one older than any that says: every card written before
+# 2026-10-06, when the file began.
+newer_seed() {
+	[ -n "$SEED_V" ] || return 1
+	version_of "$CARD/TortOS/VERSION" || return 0
+	[ "$SEED_V" -gt "$v" ]
+}
+
+start() {
+	if [ ! -f "$LAUNCH" ] && [ -f "$SEED/TortOS/launch.sh" ]; then
+		echo "tortos: no TortOS on the card; copying it from the image" > /dev/kmsg
+		seed || echo "tortos: couldn't copy TortOS onto the card" > /dev/kmsg
+	elif [ -f "$LAUNCH" ] && newer_seed; then
+		echo "tortos: the image carries a newer TortOS than the card; copying it" > /dev/kmsg
+		# launch.sh first, so a copy cut short starts over at the next boot
+		rm -f "$LAUNCH"
+		seed || echo "tortos: couldn't copy TortOS onto the card" > /dev/kmsg
+	fi
+	if [ -f "$LAUNCH" ]; then
+		sh "$LAUNCH" < /dev/null > /dev/null 2>&1 &
+		echo $! > $PID
+	else
+		echo "tortos: no $LAUNCH; the splash stays and power works" > /dev/kmsg
+		[ -x /usr/sbin/powerkey ] &&
+			/usr/sbin/powerkey < /dev/null > /dev/null 2>&1 &
+	fi
+}
+
+# At shutdown, ahead of init's TERM to everything: launch.sh first, or it
+# starts TortOS again the moment TortOS goes, then TortOS, Muse and Diatom,
+# waiting up to 2 s for Diatom, which saves a running game on its TERM
+stop() {
+	[ -f $PID ] && kill $(cat $PID) 2>/dev/null
+	killall -TERM tortos.elf muse diatom 2>/dev/null
+	for i in $(seq 1 20); do pidof diatom > /dev/null || break; sleep 0.1; done
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+esac

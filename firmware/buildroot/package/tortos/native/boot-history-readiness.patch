@@ -1,0 +1,49 @@
+--- a/src/main.c
++++ b/src/main.c
+@@ -69,6 +69,7 @@
+ #include "pico8.h"
+ #include "syncthing.h"
+ #include "gamecore.h"
++#include "boot_history.h"
+ #include "gb_pal_import.h"
+ #include "gbsort.h"
+ #include "discset.h"
+@@ -26499,6 +26500,8 @@
+ 	/* Nothing pressed during the boot is honored. How long that takes is the
+ 	 * device's to say - see plat_input_settle. */
+ 	plat_input_settle(&a.in);
++	int64_t input_ms = brick_trial_input_ready() ? boot_elapsed_ms() : -1;
++	int64_t trial_shelf_ms = -1;
+ 
+ 	if (native_trial) {
+ 		bool restricted = g_activity_locked || g_activity_problem;
+@@ -26516,7 +26519,10 @@
+ 				menu_row row = { "Checking startup", NULL, false };
+ 				menu_draw(&a,"Activity Locked",&row,1,0,0,MENU_ACCENT);
+ 				plat_present();
+-			} else render(&a);
++			} else {
++				render(&a);
++				trial_shelf_ms = boot_elapsed_ms();
++			}
+ 			trial_readiness_presented(&gate,restricted ? TRIAL_RESTRICTED : TRIAL_SHELF);
+ 			/* Separate frontend turn after the returned present. Keep the
+ 			 * lock in force and allow shutdown, but no menu shortcuts. */
+@@ -26556,6 +26562,7 @@
+ 		}
+ 		close(trial.fd);
+ 		trial.fd = -1;
++		if (trial_shelf_ms >= 0) boot_history_submit(input_ms, trial_shelf_ms);
+ 	}
+ 
+ 	/* Straight back into the game, before the shelf is ever drawn. After the
+@@ -26739,6 +26746,9 @@
+ 				 * boots (measured 2026-10-18). A Diatom that predates it maps
+ 				 * them at once anyway; none at all, and this does nothing. */
+ 				if (!last_render) {
++					if (trial_shelf_ms < 0 && a.r && font_init && ui_trial_fonts_ready() &&
++					    !g_activity_locked && !g_activity_problem)
++						boot_history_submit(input_ms, boot_elapsed_ms());
+ 					t_mark("first frame");
+ 					plat_resident_line("PREMAP");
+ 					sth_boot();

@@ -1,0 +1,15 @@
+config BR2_PACKAGE_BRICK_OTA
+	bool "Brickby update delivery"
+	depends on BR2_PACKAGE_BRICK_UPDATE
+	select BR2_PACKAGE_LIBCURL
+	select BR2_PACKAGE_LIBCURL_OPENSSL
+	help
+	  Owner-invoked HTTPS delivery for the native Brick A/B installer.
+
+config BR2_PACKAGE_BRICK_OTA_PUBLIC
+	bool "Public credential-free distribution"
+	depends on BR2_PACKAGE_BRICK_OTA
+	help
+	  Select anonymous access to the pinned public repository.
+	  The default development build requires a temporary GitHub PAT
+	  passed through protected stdin and a private repository.

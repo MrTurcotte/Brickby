@@ -1,0 +1,525 @@
+/* Over The Hare, wearing the launcher's clothes.
+ *
+ * Brickby Signature gold and deep purple on black. The original shared
+ * menu typeface and touch-friendly controls also serve Brickby Wire.
+ *
+ * Built for a phone held in one hand, because that is what is going to be
+ * used. Rows are a thumb tall, actions are on the row rather than behind a
+ * hover, and nothing depends on a pointer existing.
+ */
+@font-face {
+	font-family: "TortOS";
+	src: url("/web/menu.ttf") format("truetype");
+	font-display: swap;
+}
+
+:root {
+	--accent: #F3B61F;
+	--brand-purple: #36013F;
+	--text: #ededf2;
+	--soft: #c6c9d6;
+	--dim: #9499ac;
+	--panel: #161820;
+	--panel-hi: #1e212b;
+	--ground: #000;
+	--line: #262a36;
+	--bad: #ff6b5e;
+	--radius: 14px;
+	/* The font sits high in its line: 0.05em of room over its capitals and
+	 * 0.25em under the baseline, so text centered in a box by its line reads
+	 * high. A box with a border shows it, and gives it back with its padding:
+	 * this much more on top and this much less underneath, or, where the
+	 * browser can cut the line down to the capitals (below), exactly. */
+	--pad-over: 0.1em;
+	--pad-under: -0.1em;
+	/* The reading column. A file listing is a name on the left and its size
+	 * and buttons on the right, so full-bleed on a desktop put half a meter of
+	 * nothing between the two halves of every row. */
+	--wrap: 880px;
+	/* The header's resting height: an 84px logo with 16px above and below. A
+	 * floor, not a fixed height - the crumbs and tools wrap on a phone and the
+	 * bar grows past this. Change .logo.small and change this with it. */
+	--header-h: 116px;
+}
+
+* { box-sizing: border-box; }
+
+/* The hidden attribute has to win.
+ *
+ * A UA stylesheet gives [hidden] display:none, and ANY author rule that sets
+ * display beats it - so .gate{display:grid} and .drop{display:grid} kept both
+ * on screen with the attribute set. The DOM said gate.hidden was true while
+ * the gate was plainly visible, which is the sort of disagreement you stare
+ * at for a while. */
+[hidden] { display: none !important; }
+
+html, body {
+	margin: 0;
+	color: var(--text);
+	font-family: "TortOS", system-ui, -apple-system, sans-serif;
+	font-size: 17px;
+	line-height: 1.45;
+	-webkit-text-size-adjust: 100%;
+}
+
+/* The ground goes on html ALONE.
+ *
+ * It was on `html, body` and that hid the watermark below. When html has no
+ * background, body's is propagated to the canvas and painted underneath
+ * everything; when html has one, body stops propagating and paints its own
+ * background as an ordinary block box - which comes AFTER negative-z-index
+ * layers in the painting order, so body's ground covered .app::before. The
+ * mark showed only in the strip below body's box on a short listing, which
+ * looked like a positioning bug and was a painting-order one. */
+html { background: var(--ground); }
+
+/* ---- the gate --------------------------------------------------------- */
+
+.gate {
+	min-height: 100dvh;
+	/* Flex, not grid.
+	 *
+	 * With `display:grid; place-items:center` the item's containing block is a
+	 * grid area sized by the item's own max-content contribution - which
+	 * includes its max-width - so `width:100%` resolves to 420 and overflows a
+	 * 375px phone. Changing min(420px,100%) to width+max-width did not help,
+	 * because the circularity is in the grid area, not in the value. A flex
+	 * item's percentage resolves against the container's content box, which is
+	 * the viewport minus this padding, and 420 is then just a cap. */
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 24px;
+}
+
+.gate .panel {
+	/* width:100% with a max-width, NOT min(420px, 100%). Inside a grid with
+	 * place-items:center the item's containing block is a grid area sized by
+	 * the item's own content, so the percentage is circular and resolves to
+	 * the 420 - which overflowed a 375px phone and cut the button in half. */
+	width: 100%;
+	max-width: 420px;
+	background: var(--panel);
+	border: 1px solid var(--accent);
+	border-radius: var(--radius);
+	padding: 32px 28px;
+	text-align: center;
+	box-shadow: 0 0 60px rgba(243, 182, 31, .12);
+}
+
+/* The 3:1 Atomic lockup has its own class. File and folder icons use .mark. */
+.logo { display: block; margin: 0 auto 14px; width: min(240px, 100%); height: auto; }
+.logo.small { margin: 0 4px 0 0; width: auto; height: 84px; flex-shrink: 0; }
+
+.gate h1 { margin: 0 0 6px; font-size: 26px; font-weight: 500; letter-spacing: .3px; }
+.gate .sub { margin: 0 0 22px; color: var(--dim); font-size: 15px; }
+
+#pinform { display: flex; gap: 10px; }
+
+#pin {
+	flex: 1;
+	background: #0f1119;
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	color: var(--text);
+	font: inherit;
+	font-size: 30px;
+	letter-spacing: .5em;
+	text-align: center;
+	/* The letter-spacing pushes the caret off-center by half a space; this
+	 * puts the digits back over the middle of the box. */
+	text-indent: .5em;
+	padding: 10px 0;
+	min-width: 0;
+}
+#pin:focus { outline: none; border-color: var(--accent); }
+
+button, .ghost {
+	background: var(--panel-hi);
+	color: var(--text);
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	font: inherit;
+	padding: calc(10px + var(--pad-over)) 16px calc(10px + var(--pad-under));
+	cursor: pointer;
+	white-space: nowrap;
+}
+/* The line cut down to its capitals and its baseline, which centers them in
+ * the box whatever the browser makes of the font's metrics, and the padding
+ * making up the height the line had: (1.45 - 0.702) / 2 em on each side, 1.45
+ * being the line and 0.702 the font's capitals. */
+@supports (text-box: trim-both cap alphabetic) {
+	:root { --pad-over: 0.374em; --pad-under: 0.374em; }
+	button, .ghost, .dropmsg, .toast, .row .acts a { text-box: trim-both cap alphabetic; }
+	.crumbs button, .row .name { text-box: normal; }   /* text, not boxes */
+}
+button:hover, .ghost:hover { border-color: var(--accent); }
+button:active, .ghost:active { background: #262a36; }
+
+#pinform button { border-color: var(--accent); color: var(--accent); }
+
+.msg { min-height: 1.4em; margin: 16px 0 0; color: var(--bad); font-size: 15px; }
+.msg.ok { color: var(--accent); }
+
+/* ---- the browser ------------------------------------------------------- */
+
+.app { padding: 0 0 96px; }
+
+/* The Atomic D-pad sits behind the file list in a fixed position. */
+.app::before {
+	content: '';
+	position: fixed;
+	inset: 0;
+	z-index: -1;
+	pointer-events: none;
+	background: url(/web/watermark.svg) no-repeat center;
+	background-size: min(var(--wrap), 86vw, 62vh) auto;
+	opacity: .66;
+}
+
+header {
+	position: sticky;
+	top: 0;
+	z-index: 3;
+	display: flex;
+	align-items: center;
+	gap: 14px;
+	/* A floor, not a fixed height: the crumbs wrap on a narrow window and the
+	 * bar has to grow with them. The drop banner clears this same variable, so
+	 * the two cannot drift apart the way they did when the banner was placed
+	 * 12px from the top and landed on the breadcrumbs. */
+	min-height: var(--header-h);
+	box-sizing: border-box;
+	/* Inset to the column rather than max-width'd to it, so the bar's
+	 * background and bottom border still reach both edges of the window while
+	 * the crumbs line up with the rows underneath. The percentage resolves
+	 * against this element's containing block, which is why this only works on
+	 * the two elements that span the viewport - do not lift it into a variable
+	 * and reuse it on a row. */
+	padding: 16px max(16px, calc((100% - var(--wrap)) / 2));
+	padding-top: max(16px, env(safe-area-inset-top));
+	background: rgba(0, 0, 0, .94);
+	backdrop-filter: blur(8px);
+	border-bottom: 1px solid var(--brand-purple);
+}
+
+.crumbs { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 4px; align-items: baseline; }
+/* ChaOS: a path past a folder or two takes a line of its own, under the logo
+ * and the buttons, rather than a squeezed column beside them (app.js, crumbs) */
+header { flex-wrap: wrap; }
+.crumbs.long { order: 5; flex: 1 1 100%; }
+.crumbs button {
+	background: none; border: none; padding: 2px 4px; white-space: nowrap;
+	color: var(--accent); font: inherit; font-size: 16px;
+}
+.crumbs .here { color: var(--text); padding: 2px 4px; }
+.crumbs .sep { color: var(--dim); }
+.crumbs button.up { border: 1px solid var(--line, #333); border-radius: 999px; padding: 2px 10px; margin-right: 6px; }
+
+.tools { display: flex; gap: 8px; flex-shrink: 0; }
+.tools .ghost, .tools button {
+	font-size: 15px;
+	padding: calc(8px + var(--pad-over)) 12px calc(8px + var(--pad-under));
+}
+
+.list { list-style: none; margin: 0 auto; padding: 0; max-width: var(--wrap); }
+
+.row {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding: 12px 16px;
+	border-bottom: 1px solid var(--line);
+	min-height: 56px;
+}
+.row .mark { width: 22px; text-align: center; color: var(--dim); flex-shrink: 0; }
+.row.dir .mark { color: var(--accent); }
+
+/* A game's cover where the shelf has one, in place of the mark. Every file row
+ * in a folder that has any covers gets the slot, empty ones outlined, so the
+ * names stay in one column and a game without art shows at a glance. Covers
+ * are shrunk on the device, so the picture is already small. */
+.row .cover {
+	width: 40px; height: 48px; flex-shrink: 0;
+	margin: -6px 0;
+	object-fit: contain;
+	border-radius: 4px;
+}
+.row .cover.none { border: 1px dashed var(--line); box-sizing: border-box; }
+/* An artist: up to four of their albums' covers in a square, the same size as
+ * one cover, so the names stay in one column; a cell with no album left as
+ * the panel behind it. */
+.row .cover.grid {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	grid-template-rows: 1fr 1fr;
+	gap: 1px;
+	height: 40px; margin: 0;
+	overflow: hidden;
+	background: var(--panel);
+}
+.row .cover.grid img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+/* A folder row lit because files are being dragged over it and it will take
+ * them. Drag and drop is self-revealing: the row that accepts a drop lights up
+ * and one that will not stays flat, so which folders take files is learned by
+ * hovering, before letting go, rather than from a rule nobody read. An inset
+ * shadow rather than a border, so the row does not shift a pixel as it lights
+ * and the list stays still under the pointer. */
+.row.drops.over {
+	background: var(--panel-hi);
+	box-shadow: inset 0 0 0 2px var(--accent);
+}
+.row .name {
+	flex: 1;
+	min-width: 0;
+	overflow-wrap: anywhere;
+	background: none; border: none; padding: 0;
+	color: inherit; font: inherit; text-align: left;
+}
+.row.dir .name { color: var(--accent); cursor: pointer; }
+.row .size { color: var(--dim); font-size: 14px; flex-shrink: 0; }
+.row .acts { display: flex; gap: 6px; flex-shrink: 0; }
+.row .acts button, .row .acts a {
+	background: none;
+	border: 1px solid transparent;
+	border-radius: 8px;
+	color: var(--dim);
+	font: inherit;
+	font-size: 14px;
+	padding: calc(6px + var(--pad-over)) 8px calc(6px + var(--pad-under));
+	text-decoration: none;
+	cursor: pointer;
+}
+.row .acts button:hover, .row .acts a:hover { color: var(--text); border-color: var(--line); }
+.row .acts .danger:hover { color: var(--bad); border-color: var(--bad); }
+
+/* ChaOS: Cover's panel, under the game's row */
+.coverpanel {
+	list-style: none;
+	padding: 12px 16px 14px 50px;
+	border-bottom: 1px solid var(--line);
+	background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+.coverpanel p { margin: 0 0 8px; }
+.coverpanel .hint { margin: 8px 0 0; color: var(--dim); font-size: 14px; }
+.coverpanel .acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.coverpanel .acts button {
+	background: none; border: 1px solid var(--line); border-radius: 8px;
+	color: var(--text); font: inherit; font-size: 14px; cursor: pointer;
+	padding: calc(6px + var(--pad-over)) 10px calc(6px + var(--pad-under));
+}
+.coverpanel .acts button:hover { border-color: var(--accent); }
+
+/* ChaOS: LaunchBox search, inside Cover's panel */
+.lbox { margin-top: 12px; }
+.lbox form { display: flex; gap: 6px; max-width: 520px; }
+.lbox input { flex: 1; min-width: 0; font: inherit; font-size: 15px; color: var(--text);
+              background: var(--ground); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
+.lbox form button { background: none; border: 1px solid var(--line); border-radius: 8px;
+                    color: var(--text); font: inherit; font-size: 14px; cursor: pointer; padding: 6px 12px; }
+.lbox-out { margin-top: 10px; color: var(--dim); font-size: 14px; }
+.lbox-games { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.lbox-games li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.lbox-games button { background: none; border: none; padding: 2px 0; color: var(--accent);
+                     font: inherit; font-size: 15px; cursor: pointer; text-align: left; }
+.lbox-games span { color: var(--dim); font-size: 13px; }
+.lbox-pics { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; }
+.lbox-pic { display: flex; flex-direction: column; gap: 4px; align-items: stretch; background: none;
+            border: 1px solid var(--line); border-radius: 8px; padding: 6px; cursor: pointer;
+            color: var(--dim); font: inherit; font-size: 12px; text-align: left; }
+.lbox-pic:hover { border-color: var(--accent); color: var(--text); }
+.lbox-pic { min-width: 0; }
+.lbox-pic span { display: block; white-space: normal; overflow-wrap: anywhere; line-height: 1.3; }
+.lbox-pic img { width: 100%; aspect-ratio: 3 / 4; object-fit: contain; background: var(--ground); border-radius: 4px; }
+
+/* Tidy names' preview: every rename, old above new, before any is made */
+.tidy { max-width: var(--wrap); margin: 12px auto; padding: 14px 16px;
+        border: 1px solid var(--accent); border-radius: 10px; }
+.tidy h2 { margin: 0 0 10px; font-size: 17px; font-weight: 500; }
+.tidy ul { list-style: none; margin: 0; padding: 0; max-height: 50vh; overflow-y: auto; }
+.tidy li { padding: 6px 0; border-top: 1px solid var(--line); font-size: 15px;
+           display: flex; flex-direction: column; gap: 2px; }
+.tidy li .from { color: var(--dim); overflow-wrap: anywhere; }
+.tidy li .to { color: var(--text); overflow-wrap: anywhere; }
+.tidy li.skip .to { color: var(--bad); }
+.tidy .tidyacts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.tidy #tidygo { border-color: var(--accent); color: var(--accent); }
+.tidy #tidygo:disabled { opacity: 0.4; }
+
+.empty { color: var(--dim); text-align: center; padding: 48px 16px;
+         margin: 0 auto; max-width: var(--wrap); }
+
+/* Download logs, under the first page's list: out of the way, and there. */
+.logs { color: var(--dim); margin: 32px auto 0; padding: 0 16px;
+        max-width: var(--wrap); display: flex; align-items: center; gap: 16px;
+        flex-wrap: wrap; }
+.logs a { text-decoration: none; }
+/* Covers sit above it, the same way, and say how they are going. Each line's
+ * words go under its button, where a long one has the page's width. */
+.art { margin-top: 24px; }
+.art + .logs { margin-top: 16px; }
+.logs { flex-direction: column; align-items: flex-start; gap: 8px; }
+/* ChaOS: the itch.io key, a field and its buttons on one line */
+.itch { margin-top: 16px; }
+.itchrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.itchrow input { font: inherit; font-size: 15px; padding: 6px 10px; border-radius: 8px;
+                 border: 1px solid var(--line, #333); background: transparent; color: var(--text);
+                 width: min(320px, 70vw); }
+
+/* ---- dropping files ---------------------------------------------------- */
+
+/* Just a frame around the window, saying the page will take a drop. It holds no
+ * text and dims nothing: the words are in the header and the target is the row
+ * that lights up, so the list stays completely readable underneath.
+ *
+ * It used to be an 86% scrim with the label centered on it. That was right when
+ * the page was the only drop target. Once folder rows became targets the scrim
+ * hid the one thing being aimed at, and moving the label below the header just
+ * put it on the first row instead - measured, 109px against a row starting at
+ * 93px. There is no free space over the list, which is why the words moved into
+ * the bar. */
+.drop {
+	position: fixed;
+	inset: 0;
+	z-index: 5;
+	background: none;
+	border: 3px dashed var(--accent);
+	pointer-events: none;
+}
+
+/* A standing hint that the page takes files, not a banner summoned by the drag.
+ *
+ * Hidden by default and shown only where dropping is possible at all. Files
+ * cannot be dragged into a browser on a touch device, so on a phone this would
+ * be permanent furniture advertising something that cannot be done, in the one
+ * place with no room to spare. `hover` and `pointer` describe the input rather
+ * than the screen, which is the actual condition - a narrow window on a laptop
+ * still has a mouse. */
+.dropmsg {
+	display: none;
+	flex: 0 1 auto;
+	min-width: 0;
+	margin: 0;
+	padding: calc(8px + var(--pad-over)) 15px calc(8px + var(--pad-under));
+	border: 1px dashed var(--line);
+	border-radius: 999px;
+	background: none;
+	color: var(--dim);
+	font-size: 15px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	transition: background-color .12s, color .12s, border-color .12s;
+}
+@media (hover: hover) and (pointer: fine) {
+	.dropmsg { display: block; }
+}
+/* Dragging changes the emphasis, not the words. Filled, so it registers in
+ * peripheral vision while the eye is down on the rows choosing a target. */
+.dropmsg.armed {
+	background: var(--accent);
+	border-color: var(--accent);
+	color: var(--ground);
+	font-weight: 600;
+}
+@media (prefers-reduced-motion: reduce) {
+	.dropmsg { transition: none; }
+}
+/* A phone is not a laptop and the bar cannot cost the same there.
+ *
+ * Keep the lockup proportional and give the controls room on a phone.
+ *
+ * The hint is display:none on touch, so on an actual phone these radius and
+ * wrapping rules never apply. They are for the narrow DESKTOP window, which
+ * has a mouse and therefore still shows it: 999px is a stadium only while the
+ * box is one line high, and if the text ever wraps the radius clamps to half
+ * the height and the pill becomes an ellipse with the lines poking out of it.
+ * Cheap insurance against a longer string later. */
+@media (max-width: 620px) {
+	:root { --header-h: 88px; }
+	.logo.small { height: 56px; }
+	.dropmsg {
+		white-space: normal;
+		text-overflow: clip;
+		border-radius: 14px;
+	}
+}
+
+/* ---- the transfer queue ------------------------------------------------ */
+
+.queue {
+	position: fixed;
+	left: 0; right: 0; bottom: 0;
+	z-index: 4;
+	background: var(--panel);
+	border-top: 1px solid var(--line);
+	/* Same inset as the header, and for the same reason. */
+	padding: 8px max(16px, calc((100% - var(--wrap)) / 2));
+	padding-bottom: max(8px, env(safe-area-inset-bottom));
+	max-height: 40dvh;
+	overflow-y: auto;
+}
+.queue ul { list-style: none; margin: 0; padding: 0; }
+.queue li { padding: 6px 0; font-size: 15px; }
+.queue .top { display: flex; gap: 10px; align-items: baseline; }
+.queue .top .n { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* The folder a queued file is bound for, drawn only when that is not the
+ * folder on screen. Dim, because it is reassurance rather than news. */
+.queue .top .n .dest { color: var(--accent); font-size: 14px; white-space: nowrap; }
+.queue .top .pct { color: var(--dim); font-size: 14px; }
+.queue .bar { height: 4px; background: var(--line); border-radius: 2px; margin-top: 6px; overflow: hidden; }
+.queue .bar span { display: block; height: 100%; width: 0; background: var(--accent); transition: width .15s linear; }
+.queue li.failed .top .pct { color: var(--bad); }
+.queue li.failed .bar span { background: var(--bad); }
+
+/* ---- toast ------------------------------------------------------------- */
+
+.toast {
+	position: fixed;
+	left: 50%;
+	bottom: 24px;
+	transform: translateX(-50%) translateY(20px);
+	background: var(--panel-hi);
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	padding: calc(10px + var(--pad-over)) 18px calc(10px + var(--pad-under));
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity .18s, transform .18s;
+	z-index: 9;
+	max-width: 90vw;
+}
+.toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+.toast.bad { border-color: var(--bad); color: var(--bad); }
+
+/* ---- narrow ------------------------------------------------------------
+ *
+ * A phone is the likely client, and a row that fits four things across 1280px
+ * fits none of them across 375. The name gets the first line to itself and the
+ * actions drop under it, which also makes them a thumb apart rather than
+ * three targets in a row. */
+@media (max-width: 560px) {
+	.row { flex-wrap: wrap; row-gap: 8px; padding: 12px 14px; }
+	.row .mark { order: 0; }
+	.row .name { order: 1; flex: 1 1 auto; }
+	/* An explicit line break between the name and everything under it. The
+	 * first attempt gave .name a basis of 100%, which put it on its own line
+	 * and pushed the mark onto a line above - four lines per row, and a
+	 * folder mark floating over nothing. A zero-height item at 100% basis
+	 * breaks the line exactly where it is wanted. */
+	.row::after { content: ""; order: 2; flex: 0 0 100%; height: 0; }
+	.row .size { order: 3; }
+	.row .acts { order: 4; margin-left: auto; gap: 4px; }
+	.row .acts button, .row .acts a {
+		padding: calc(8px + var(--pad-over)) 12px calc(8px + var(--pad-under));
+		border-color: var(--line);
+	}
+	header { flex-wrap: wrap; }
+	.crumbs { flex: 1 1 100%; }
+	.tools { margin-left: auto; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.toast, .queue .bar span { transition: none; }
+}

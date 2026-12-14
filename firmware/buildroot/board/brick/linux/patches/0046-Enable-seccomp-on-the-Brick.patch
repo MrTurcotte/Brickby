@@ -1,0 +1,17 @@
+Subject: [PATCH 46/46] Enable seccomp on the Brick
+
+The OTA worker and connector require kernel-enforced syscall filtering.
+ARM64 selects HAVE_ARCH_SECCOMP_FILTER and the Brick enables NET, so
+SECCOMP_FILTER is enabled by Kconfig when SECCOMP is enabled.
+
+diff --git a/arch/arm64/configs/brick_defconfig b/arch/arm64/configs/brick_defconfig
+--- a/arch/arm64/configs/brick_defconfig
++++ b/arch/arm64/configs/brick_defconfig
+@@ -38,6 +38,7 @@ CONFIG_CMDLINE="earlyprintk=sunxi-uart,0x05000000 loglevel=8 initcall_debug=1 co
+ # CONFIG_EFI is not set
+ # CONFIG_CORE_DUMP_DEFAULT_ELF_HEADERS is not set
+ CONFIG_COMPAT=y
++CONFIG_SECCOMP=y
+ CONFIG_PM_WAKELOCKS=y
+ CONFIG_CPU_IDLE=y
+ CONFIG_ARM_CPUIDLE=y

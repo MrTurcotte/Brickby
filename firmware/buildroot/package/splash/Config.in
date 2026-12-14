@@ -1,0 +1,8 @@
+config BR2_PACKAGE_SPLASH
+	bool "splash"
+	select BR2_PACKAGE_LIBDRM if !BR2_PACKAGE_PVR_GE8300
+	select BR2_PACKAGE_ZLIB if BR2_PACKAGE_PVR_GE8300
+	help
+	  Static Brickby artwork on the TrimUI Brick and the existing TortOS
+	  animation on Pixel 2. The launcher takes the display as soon as
+	  its first frame is ready.

@@ -1,0 +1,325 @@
+#!/bin/sh
+# Bluetooth on and off: the XR829's Bluetooth over its UART (ttyS1), BlueZ and
+# bluez-alsa, for TortOS's Bluetooth menu and headsets. On: the system log,
+# the modules, dbus, the chip attached by hciattach (Allwinner's xradio type,
+# which powers it through rfkill and uploads its firmware), hci0 up,
+# bluetoothd and bluealsa. Off: those stopped and the radio powered off: a
+# radio left on is battery spent. The native launcher and menu use this
+# same owner for the stack and its reconnect publisher.
+M=/usr/lib/brick
+RFKILL=/sys/class/rfkill/rfkill0/state
+CONTROL=/var/run/brickby-bluetooth
+SINK=/tmp/tortos_btsink
+PASS=/tmp/tortos_btpass
+HCI=/sys/class/bluetooth/hci0
+STATE=/var/lib/state
+APP=/usr/share/tortos/card/Brickby
+RECONNECT=/usr/lib/brick/bt-reconnect
+SHELL_EXE=/bin/sh
+SYSLOG=/sbin/syslogd
+ATTACH=/usr/bin/hciattach
+DBUS=/usr/bin/dbus-daemon
+BLUEZ=/usr/libexec/bluetooth/bluetoothd
+BLUEALSA=/usr/bin/bluealsa
+
+# Persistent storage is managed by brickby-state.
+# Bluetooth prepares its own directories even when state was
+# already mounted during system initialization.
+state() {
+    if /etc/init.d/brickby-state start; then
+        mkdir -p "$STATE/bluetooth" "$STATE/bluealsa" &&
+            return 0
+    fi
+
+    echo "bluetooth: persistent storage unavailable; nothing will be kept" > /dev/kmsg
+    return 1
+}
+
+# /proc stat starts with PID and a parenthesized comm that can contain spaces
+# or ')'. After stripping through the last ') ', starttime is field 20.
+birth() (
+	case "$1" in ''|0*|*[!0-9]*) exit 1 ;; esac
+	[ "$1" != 1 ] || exit 1
+	IFS= read -r stat < "/proc/$1/stat" || exit 1
+	set -- ${stat##*) }
+	[ "$#" -ge 20 ] && [ "$1" != Z ] && [ "$1" != X ] &&
+		printf '%s\n' "${20}"
+) 2>/dev/null
+
+owned() {
+	{ read -r pid tick extra < "$CONTROL/$1.pid"; } 2>/dev/null || return 1
+	[ -n "$tick" ] && [ -z "$extra" ] && [ "$(birth "$pid")" = "$tick" ]
+}
+
+running() {
+	owned "$1" && [ "/proc/$pid/exe" -ef "$2" ]
+}
+
+daemon() {
+	local name=$1 exe=$2 pid tick extra i=0
+	shift 2
+	if owned "$name"; then
+		[ "/proc/$pid/exe" -ef "$exe" ]
+		return
+	fi
+	# Register before exec, in the process that becomes the daemon. It
+	# holds the transition guard until registration succeeds. If the
+	# caller dies before registration, the next transition still cannot
+	# race an untracked daemon into existence.
+	"$SHELL_EXE" -c '
+		token=$1
+		shift
+		tick=$(
+			IFS= read -r stat < "/proc/$$/stat" || exit 1
+			set -- ${stat##*) }
+			[ "$#" -ge 20 ] && printf "%s\n" "${20}"
+		) || exit 1
+		printf "%s %s\n" "$$" "$tick" > "$token.tmp" &&
+			mv -f "$token.tmp" "$token" || exit 1
+		exec "$@" 9>&-
+	' bluetooth-daemon "$CONTROL/$name.pid" "$exe" "$@" \
+		</dev/null >/dev/null 2>&1 &
+	local child=$!
+	while [ "$i" -lt 20 ]; do
+		if running "$name" "$exe" && [ "$pid" = "$child" ]; then return 0; fi
+		sleep 0.1
+		i=$((i + 1))
+	done
+	return 1
+}
+
+stopd() {
+	local name=$1 exe=$2 pid tick extra i
+	if owned "$name"; then
+		# A recycled PID or unexpected executable must not receive a signal.
+		{ [ "/proc/$pid/exe" -ef "$exe" ] ||
+		  [ "/proc/$pid/exe" -ef "$SHELL_EXE" ]; } || return 1
+		[ "$(birth "$pid")" = "$tick" ] && kill -TERM "$pid" 2>/dev/null
+		i=0
+		while owned "$name"; do
+			[ "$i" -lt 20 ] || return 1
+			sleep 0.1
+			i=$((i + 1))
+		done
+	fi
+	rm -f "$CONTROL/$name.pid"
+}
+
+# A clean attach took about 5 s on Brick. Preserve the bounded power-cycle
+# recovery for a failed attach; do not start a second one if the first lingers.
+attach() {
+	local try i
+	for try in 1 2 3; do
+		daemon attach "$ATTACH" -n -t 20 ttyS1 xradio || return 1
+		i=0
+		while [ "$i" -lt 75 ]; do
+			[ -d "$HCI" ] && running attach "$ATTACH" && return 0
+			sleep 0.2
+			i=$((i + 1))
+		done
+		stopd attach "$ATTACH" || return 1
+		echo 0 > "$RFKILL" && sleep 2 &&
+			echo 1 > "$RFKILL" && sleep 2 || return 1
+	done
+	return 1
+}
+
+stack_running() {
+	local pid tick extra
+	[ -d "$HCI" ] && running attach "$ATTACH" &&
+		running dbus "$DBUS" && running bluez "$BLUEZ" &&
+		running bluealsa "$BLUEALSA"
+}
+
+probe_stack() {
+	stack_running &&
+		timeout -s KILL "$1" bluetoothctl show | grep -q 'Powered: yes' &&
+		timeout -s KILL "$1" bluealsa-cli status >/dev/null
+}
+
+start_stack() {
+	local m i
+	daemon syslog "$SYSLOG" -n -C64 || return 1
+	# Preserve the existing state preparation behavior. Attach may still
+	# work when state is temporarily unavailable.
+	state
+	for m in bluetooth hci_uart xradio_btlpm xradio_btfdi; do
+		grep -q "^$m " /proc/modules || insmod "$M/$m.ko" || return 1
+	done
+	mkdir -p /run/dbus || return 1
+	daemon dbus "$DBUS" --system --nofork --nopidfile || return 1
+	attach && timeout -s KILL 4 hciconfig hci0 up || return 1
+	daemon bluez "$BLUEZ" -n &&
+		daemon bluealsa "$BLUEALSA" -S -p a2dp-source -p hfp-ag --a2dp-volume ||
+		return 1
+	# Check the controller and BlueALSA's service, not the presence of a
+	# headset PCM. As with the previous launcher, give profiles time to
+	# register before dialing. The bounded probes also catch failed execs.
+	sleep 3
+	i=0
+	while [ "$i" -lt 4 ]; do
+		if probe_stack 2; then
+			[ ! -x "$APP/btplayer" ] || daemon player "$APP/btplayer"
+			return
+		fi
+		timeout -s KILL 2 bluetoothctl power on >/dev/null 2>&1
+		i=$((i + 1))
+		sleep 1
+	done
+	return 1
+}
+
+write_state() {
+	printf '%s\n' "$1" > "$CONTROL/state.tmp" &&
+		mv -f "$CONTROL/state.tmp" "$CONTROL/state"
+}
+
+# Revoke permission to rename a route result before waiting for the worker.
+# Even a command that replies late can no longer publish after revocation.
+revoke() (
+	exec 7>"$CONTROL/route.lock" || exit 1
+	flock -w 2 7 || exit 1
+	rm -f "$CONTROL/publish" "$SINK" "$SINK.tmp" "$PASS"
+)
+
+publisher_running() (
+	[ -f "$CONTROL/publish" ] && [ -f "$CONTROL/ready" ] &&
+		running publisher "$SHELL_EXE" || exit 1
+	exec 8< "$CONTROL/publisher.lock" || exit 1
+	# util-linux flock exits 75 specifically on contention, not any error.
+	flock -n -E 75 8
+	[ "$?" -eq 75 ]
+)
+
+start_publisher() (
+	exec 8>"$CONTROL/publisher.lock" || exit 1
+	flock -n 8 || exit 1
+	: > "$CONTROL/publish" || exit 1
+	# Close this copy of fd 8 after launch. Do not explicitly unlock it:
+	# the worker and all pending commands share the open file description.
+	"$SHELL_EXE" "$RECONNECT" "$USERDATA_PATH" </dev/null >/dev/null 2>&1 9>&- &
+	pid=$!
+	tick=$(birth "$pid") || exit 1
+	printf '%s %s\n' "$pid" "$tick" > "$CONTROL/publisher.pid"
+)
+
+drain_publisher() (
+	revoke || exit 1
+	exec 8>"$CONTROL/publisher.lock" || exit 1
+	# A live command has a bounded timeout. An uninterruptible child may
+	# outlast it. In that case do not claim Off or start another publisher.
+	flock -w 10 8 || exit 1
+	rm -f "$CONTROL/ready" "$CONTROL/publisher.pid"
+)
+
+stop_stack() {
+	drain_publisher || return 1
+	local result=0
+	stopd player "$APP/btplayer" || result=1
+	stopd bluealsa "$BLUEALSA" || result=1
+	stopd bluez "$BLUEZ" || result=1
+	stopd attach "$ATTACH" || result=1
+	stopd syslog "$SYSLOG" || result=1
+	# Keep the shared system bus, as before. Power down only once the
+	# owned clients and attachment have stopped.
+	[ "$result" = 0 ] || return 1
+	if [ -e "$RFKILL" ]; then
+		echo 0 > "$RFKILL" && [ "$(cat "$RFKILL")" = 0 ]
+	else
+		[ ! -d "$HCI" ]
+	fi
+}
+
+start() {
+	if publisher_running && probe_stack 2; then
+		write_state on
+		return
+	fi
+	write_state starting && stop_stack || return 1
+	if start_stack && configure_audio && start_publisher && wait_for_publisher; then
+		write_state on && return 0
+	fi
+	# Clean up an attempted start once. A failed initial drain above must
+	# never be treated as permission to launch a replacement.
+	stop_stack
+	return 1
+}
+
+# Regenerate after state is mounted, using the same named PCM writer as
+# pairing and the early launcher. The caller passes its exact data path.
+configure_audio() (
+	[ -r "$APP/bt-alsa.sh" ] && . "$APP/bt-alsa.sh" && bt_write_asoundrc
+)
+
+wait_for_publisher() {
+	local i=0
+	while [ "$i" -lt 50 ]; do
+		publisher_running && stack_running && return 0
+		i=$((i + 1))
+		sleep 0.1
+	done
+	return 1
+}
+
+stop() {
+	write_state unavailable && stop_stack && write_state off
+}
+
+status() {
+	local phase
+	if [ ! -e "$CONTROL/state" ]; then
+		echo idle
+		return
+	fi
+	IFS= read -r phase < "$CONTROL/state" || phase=unavailable
+	if [ "$phase" = starting ]; then
+		# A dead controller can leave a transitional marker. Check the
+		# kernel lock and reread under it before reporting such a failure.
+		phase=$(
+			exec 9< "$CONTROL/transition.lock" || exit 1
+			if flock -n -E 75 9; then
+				IFS= read -r current < "$CONTROL/state" &&
+					[ "$current" != starting ] && echo "$current"
+			elif [ "$?" -eq 75 ]; then
+				echo starting
+			else
+				exit 1
+			fi
+		) || phase=unavailable
+	fi
+	case "$phase" in
+		off|starting) echo "$phase" ;;
+		on) if publisher_running && probe_stack 2; then echo on; else echo unavailable; fi ;;
+		*) echo unavailable ;;
+	esac
+}
+
+case "${1:-}" in
+	status) status; exit $? ;;
+	start|enable|boot-start|stop|disable|restart) ;;
+	*) echo "usage: $0 start|enable|boot-start|stop|disable|restart|status [userdata]" >&2; exit 1 ;;
+esac
+action=$1
+USERDATA_PATH=${2:-/mnt/SDCARD/.userdata/brick}
+if [ "$#" -lt 2 ] && [ ! -d "$USERDATA_PATH" ]; then
+	USERDATA_PATH=/mnt/SDCARD/.userdata/tg3040
+fi
+
+umask 077
+mkdir -p "$CONTROL" || exit 1
+# Record arrival of an explicit command even while it waits on an older
+# transition. Only actual stack mutations take the transition lock.
+[ "$action" = boot-start ] || : > "$CONTROL/explicit" || exit 1
+exec 9>"$CONTROL/transition.lock" || exit 1
+flock -w 120 9 || exit 1
+if [ "$action" = boot-start ] && [ -e "$CONTROL/explicit" ]; then
+	exit 0
+fi
+
+case "$action" in
+	start|enable|boot-start) start && exit 0 ;;
+	stop|disable) stop && exit 0 ;;
+	restart) stop && start && exit 0 ;;
+esac
+write_state unavailable
+exit 1

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 384" fill="#F3B61F">
+  <title>Ports terminal window</title>
+  <path fill-rule="evenodd" d="M72 86h240c16 0 27 11 27 27v158c0 16-11 27-27 27H72c-16 0-27-11-27-27V113c0-16 11-27 27-27Zm-9 51v134c0 5 4 9 9 9h240c5 0 9-4 9-9V137Z"/>
+  <path d="m110 157 49 39-49 39-11-14 32-25-32-25Zm59 67h69v13h-69Z"/>
+  <g fill="#36013F"><circle cx="76" cy="112" r="6"/><circle cx="96" cy="112" r="6"/></g></svg>

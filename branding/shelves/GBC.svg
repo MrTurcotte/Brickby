@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 384" fill="#F3B61F">
+  <title>Game Boy Color</title>
+  <path fill-rule="evenodd" d="M103 43h178c12 0 21 11 21 24v215c0 42-40 60-110 60S82 324 82 282V67c0-13 9-24 21-24Zm42 44v89h94V87Zm-16 113v18h-17v22h17v18h22v-18h17v-22h-17v-18Zm96 28a13 13 0 1 0 0 26 13 13 0 1 0 0-26Zm37-22a13 13 0 1 0 0 26 13 13 0 1 0 0-26Z"/>
+  <g fill="#36013F"><rect x="174" y="277" width="16" height="8" rx="4"/><rect x="198" y="277" width="16" height="8" rx="4"/><circle cx="115" cy="117" r="7"/><rect x="170" y="304" width="44" height="7" rx="3"/><rect x="176" y="316" width="32" height="7" rx="3"/></g></svg>

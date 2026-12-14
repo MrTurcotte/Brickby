@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 384" fill="#F3B61F">
+  <title>Neo Geo Pocket</title>
+  <path fill-rule="evenodd" d="M51 107h282c23 0 36 16 36 35v100c0 22-14 36-36 36H51c-22 0-36-14-36-36V142c0-19 13-35 36-35Zm75 27v110h130V134Zm-62 23a29 29 0 1 0 0 58 29 29 0 1 0 0-58Zm241 34a14 14 0 1 0 0 28 14 14 0 1 0 0-28Zm34-21a14 14 0 1 0 0 28 14 14 0 1 0 0-28Z"/>
+  <g fill="#36013F"><rect x="53" y="176" width="22" height="21" rx="6"/><path d="M47 233h44v6H47Zm5 12h34v6H52Z"/><circle cx="278" cy="249" r="6"/></g></svg>

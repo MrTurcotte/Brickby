@@ -1,0 +1,470 @@
+Subject: [PATCH] unsquashfs: add versioned binary pseudo export
+
+Export exact SquashFS paths and metadata with framed, sparse-aware
+regular file contents using the existing pseudo walk and decoder.
+
+Upstream: downstream implementation, not submitted
+
+--- a/squashfs-tools/unsquashfs.c
++++ b/squashfs-tools/unsquashfs.c
+@@ -100,6 +100,17 @@
+ int writer_fd = 1;
+ int pseudo_file = FALSE;
+ int pseudo_stdout = FALSE;
++int binary_pseudo = FALSE;
++
++enum binary_record {
++	BINARY_ENTRY = 1, BINARY_METADATA_END, BINARY_DATA, BINARY_HOLE,
++	BINARY_FILE_END, BINARY_STREAM_END
++};
++
++#define BINARY_METADATA_LIMIT (16 * 1024 * 1024)
++#define BINARY_INODE_LIMIT 131072
++#define BINARY_DIRECTORY_LIMIT (32 * 1024 * 1024)
++#define BINARY_DEPTH_LIMIT 128
+ char *pseudo_name;
+ unsigned int timeval;
+ int time_opt = FALSE;
+@@ -919,6 +930,124 @@
+ }
+ 
+ 
++/* Binary output writes integers byte by byte, independent of host ABI. */
++static void binary_bytes(const void *data, int size)
++{
++	if(write_bytes(writer_fd, (char *) data, size) == -1)
++		EXIT_UNSQUASH("Failed to write binary pseudo stream\n");
++}
++
++
++static void binary_number(unsigned long long value, int size)
++{
++	unsigned char bytes[8];
++	int i;
++
++	for(i = 0; i < size; i++, value >>= 8)
++		bytes[i] = value & 0xff;
++
++	binary_bytes(bytes, size);
++}
++
++
++static void binary_header(enum binary_record type, unsigned int size)
++{
++	binary_number(type, 1);
++	binary_number(size, 4);
++}
++
++
++static void binary_entry(const char *pathname, struct inode *inode,
++	unsigned int start_block, unsigned int offset)
++{
++	static unsigned int metadata_size, entries;
++	static unsigned long long references[BINARY_INODE_LIMIT + 1];
++	unsigned long long reference = (((unsigned long long) start_block << 16) | offset) + 1;
++	unsigned int mode = inode->mode & S_IFMT;
++	unsigned int path_size, extra = 0;
++	unsigned int dev = inode->data;
++
++	while(pathname[0] == '/' && pathname[1] == '/')
++		pathname++;
++	if(strcmp(pathname, "/") == 0)
++		pathname = "";
++	else if(pathname[0] == '/')
++		pathname++;
++	path_size = strlen(pathname);
++
++	switch(mode) {
++	case S_IFLNK:
++		extra = 4 + inode->data;
++		break;
++	case S_IFREG:
++	case S_IFBLK:
++	case S_IFCHR:
++		extra = 8;
++		break;
++	case S_IFDIR:
++	case S_IFIFO:
++	case S_IFSOCK:
++		break;
++	default:
++		EXIT_UNSQUASH("Unsupported binary pseudo inode type\n");
++	}
++
++	if(++entries > BINARY_INODE_LIMIT ||
++			(metadata_size += 37 + path_size + extra) > BINARY_METADATA_LIMIT)
++		EXIT_UNSQUASH("Binary pseudo metadata limit exceeded\n");
++
++	if(inode->inode_number == 0 || inode->inode_number > sBlk.s.inodes ||
++			(references[inode->inode_number] != 0 &&
++			 references[inode->inode_number] != reference))
++		EXIT_UNSQUASH("Inconsistent binary pseudo inode identity\n");
++
++	references[inode->inode_number] = reference;
++	binary_header(BINARY_ENTRY, 32 + path_size + extra);
++	binary_number(inode->inode_number, 8);
++	binary_number(inode->mode, 4);
++	binary_number(inode->uid, 4);
++	binary_number(inode->gid, 4);
++	binary_number(inode->time, 8);
++	binary_number(path_size, 4);
++	binary_bytes(pathname, path_size);
++
++	if(mode == S_IFLNK) {
++		binary_number(inode->data, 4);
++		binary_bytes(inode->symlink, inode->data);
++	} else if(mode == S_IFREG)
++		binary_number(inode->data, 8);
++	else if(mode == S_IFCHR || mode == S_IFBLK) {
++		binary_number((dev >> 8) & 0xfff, 4);
++		binary_number((dev & 0xff) | ((dev >> 12) & 0xfff00), 4);
++	}
++}
++
++
++void binary_directory_budget(long long size)
++{
++	static long long directory_bytes;
++
++	if(size < 3 ||
++			size > BINARY_DIRECTORY_LIMIT - directory_bytes)
++		EXIT_UNSQUASH("Binary pseudo directory budget exceeded\n");
++
++	directory_bytes += size;
++}
++
++
++static void binary_extent(struct squashfs_file *file, long long offset,
++	struct file_entry *block)
++{
++	binary_header(block->buffer ? BINARY_DATA : BINARY_HOLE,
++		24 + (block->buffer ? block->size : 0));
++	binary_number(file->inode_number, 8);
++	binary_number(offset, 8);
++	binary_number(block->size, 8);
++	if(block->buffer)
++		binary_bytes(block->buffer->data + block->offset, block->size);
++}
++
++
+ int lseek_broken = FALSE;
+ char *zero_data = NULL;
+ 
+@@ -1011,6 +1140,7 @@
+ 		MEM_ERROR();
+ 
+ 	file->fd = file_fd;
++	file->inode_number = inode->inode_number;
+ 	file->file_size = inode->data;
+ 	file->mode = inode->mode;
+ 	file->gid = inode->gid;
+@@ -1138,6 +1268,13 @@
+ 	long long start = inode->start;
+ 
+ 	TRACE("cat_file: regular file, blocks %d\n", inode->blocks);
++
++	if(binary_pseudo) {
++		static unsigned int total_extents;
++		if(inode->blocks < 0 || inode->blocks > 1048576 ||
++				(total_extents += inode->blocks + (inode->frag_bytes > 0)) > 8388608)
++			EXIT_UNSQUASH("Binary pseudo file block limit exceeded\n");
++	}
+ 
+ 	if(inode->blocks) {
+ 		block_list = malloc(inode->blocks * sizeof(unsigned int));
+@@ -2448,14 +2585,16 @@
+ 			 * thread(s) for further processing
+  			 */
+ 			queue_put(to_inflate, entry);
+-		else
++		else {
+ 			/*
+ 			 * block has either been successfully read and is
+ 			 * uncompressed, or an error has occurred, clear pending
+ 			 * flag, set error appropriately, and wake up any
+ 			 * threads waiting on this buffer
+ 			 */
++			entry->decoded_size = SQUASHFS_COMPRESSED_SIZE_BLOCK(entry->size);
+ 			cache_block_ready(entry, !res);
++		}
+ 	}
+ }
+ 
+@@ -2585,7 +2724,7 @@
+ 
+ 	while(1) {
+ 		struct squashfs_file *file = queue_get(to_writer);
+-		long long hole = 0;
++		long long hole = 0, logical_offset = 0;
+ 		int local_fail = FALSE;
+ 		int res;
+ 
+@@ -2599,7 +2738,15 @@
+ 		for(i = 0; i < file->blocks; i++, cur_blocks ++) {
+ 			struct file_entry *block = queue_get(to_writer);
+ 
++			if(binary_pseudo && (block->size <= 0 ||
++					block->size > file->file_size - logical_offset))
++				EXIT_UNSQUASH("Invalid binary pseudo file extent\n");
++
+ 			if(block->buffer == 0) { /* sparse file */
++				if(binary_pseudo) {
++					binary_extent(file, logical_offset, block);
++					logical_offset += block->size;
++				}
+ 				hole += block->size;
+ 				free(block);
+ 				continue;
+@@ -2614,7 +2761,13 @@
+ 				exit_code = local_fail = TRUE;
+ 			}
+ 
+-			if(local_fail == FALSE) {
++			if(binary_pseudo) {
++				if(block->offset < 0 || block->size > block->buffer->decoded_size - block->offset)
++					EXIT_UNSQUASH("Short decoded block in binary pseudo file\n");
++
++				binary_extent(file, logical_offset, block);
++				logical_offset += block->size;
++			} else if(local_fail == FALSE) {
+ 				res = write_block(writer_fd,
+ 					block->buffer->data + block->offset,
+ 					block->size, hole, FALSE);
+@@ -2632,7 +2785,13 @@
+ 			free(block);
+ 		}
+ 
+-		if(hole && local_fail == FALSE) {
++		if(binary_pseudo) {
++			if(logical_offset != file->file_size)
++				EXIT_UNSQUASH("Incomplete binary pseudo file\n");
++
++			binary_header(BINARY_FILE_END, 8);
++			binary_number(file->inode_number, 8);
++		} else if(hole && local_fail == FALSE) {
+ 			/*
+ 			 * corner case for hole extending to end of file
+ 			 */
+@@ -2681,6 +2840,7 @@
+  		 * occurred, clear pending flag, set error appropriately and
+  		 * wake up any threads waiting on this block
+  		 */ 
++		entry->decoded_size = res;
+ 		cache_block_ready(entry, res == -1);
+ 	}
+ }
+@@ -3632,6 +3792,9 @@
+ 	struct dir *dir;
+ 	static long long byte_offset = 0;
+ 
++	if(binary_pseudo && depth > BINARY_DEPTH_LIMIT)
++		EXIT_UNSQUASH("Binary pseudo directory depth limit exceeded\n");
++
+ 	if(max_depth != -1 && depth > max_depth)
+ 		return TRUE;
+ 
+@@ -3644,7 +3807,10 @@
+ 	if(inumber_lookup(i->inode_number))
+ 		EXIT_UNSQUASH("File System corrupted: directory loop detected\n");
+ 
+-	pseudo_print(parent_name, i, NULL, 0);
++	if(binary_pseudo)
++		binary_entry(parent_name, i, start_block, offset);
++	else
++		pseudo_print(parent_name, i, NULL, 0);
+ 
+ 	while(squashfs_readdir(dir, &name, &start_block, &offset, &type)) {
+ 		struct inode *i;
+@@ -3679,16 +3845,19 @@
+ 			char *link;
+ 
+ 			i = s_ops->read_inode(start_block, offset);
++			if(binary_pseudo)
++				binary_entry(pathname, i, start_block, offset);
+ 			link = lookup(i->inode_number);
+ 
+ 			if(link == NULL) {
+-				pseudo_print(pathname, i, NULL, byte_offset);
+-				if(type == SQUASHFS_FILE_TYPE) {
++				if(!binary_pseudo)
++					pseudo_print(pathname, i, NULL, byte_offset);
++				if(!binary_pseudo && type == SQUASHFS_FILE_TYPE) {
+ 					byte_offset += i->data;
+ 					total_blocks += (i->data + (block_size - 1)) >> block_log;
+ 				}
+ 				insert_lookup(i->inode_number, strdup(pathname));
+-			} else
++			} else if(!binary_pseudo)
+ 				pseudo_print(pathname, i, link, 0);
+ 
+ 			if(i->type == SQUASHFS_SYMLINK_TYPE || i->type == SQUASHFS_LSYMLINK_TYPE)
+@@ -3799,6 +3968,9 @@
+ 				strerror(errno));
+ 	}
+ 
++	if(binary_pseudo)
++		binary_bytes("SQFSBIN\0\1\0", 10);
++
+ 	res = pseudo_scan1("/", SQUASHFS_INODE_BLK(sBlk.s.root_inode),
+ 		SQUASHFS_INODE_OFFSET(sBlk.s.root_inode), extracts, excludes, 1);
+ 	if(res == FALSE)
+@@ -3808,9 +3980,13 @@
+ 	inode_number = 1;
+ 	free_lookup_table(TRUE);
+ 
+-	res = dprintf(writer_fd, "#\n# START OF DATA - DO NOT MODIFY\n#\n");
+-	if(res == -1)
+-		EXIT_UNSQUASH("Failed to write to pseudo output file\n");
++	if(binary_pseudo)
++		binary_header(BINARY_METADATA_END, 0);
++	else {
++		res = dprintf(writer_fd, "#\n# START OF DATA - DO NOT MODIFY\n#\n");
++		if(res == -1)
++			EXIT_UNSQUASH("Failed to write to pseudo output file\n");
++	}
+ 
+ 	enable_progress_bar();
+ 
+@@ -3821,8 +3997,13 @@
+ 
+ 	queue_put(to_writer, NULL);
+ 	res = (long) queue_get(from_writer);
++	if(res == TRUE && binary_pseudo)
++		return 1;
+ 	if(res == TRUE)
+ 		goto failed;
++
++	if(binary_pseudo)
++		binary_header(BINARY_STREAM_END, 0);
+ 
+ 	disable_progress_bar();
+ 
+@@ -3835,7 +4016,8 @@
+ 	disable_progress_bar();
+ 	queue_put(to_writer, NULL);
+ 	queue_get(from_writer);
+-	unlink(pseudo_file);
++	if(!binary_pseudo)
++		unlink(pseudo_file);
+ 	return 1;
+ }
+ 
+@@ -4023,6 +4205,7 @@
+ 	fprintf(stream, "\t-e[f] <extract file>\tsynonym for -extract-file\n");
+ 	fprintf(stream, "\t-exc[f] <exclude file>\tsynonym for -exclude-file\n");
+ 	fprintf(stream, "\t-L\t\t\tsynonym for -follow-symlinks\n");
++	fprintf(stream, "\t-pf-binary-v1 -\twrite a strict SquashFS 4 binary export to stdout\n");
+ 	fprintf(stream, "\t-pseudo-file <file>\talternative name for -pf\n");
+ 	fprintf(stream, "\nDecompressors available:\n");
+ 	display_compressors(stream, "", "");
+@@ -4507,7 +4690,18 @@
+ 
+ 	if(strcmp(command, "sqfscat") == 0)
+ 		i = parse_cat_options(argc, argv);
+-	else
++	else if(argc > 1 && strcmp(argv[1], "-pf-binary-v1") == 0) {
++		if(argc != 4 || strcmp(argv[2], "-") != 0)
++			EXIT_UNSQUASH("Usage: unsquashfs -pf-binary-v1 - IMAGE\n");
++
++		i = 3;
++		binary_pseudo = pseudo_file = pseudo_stdout = quiet = strict_errors = TRUE;
++		no_xattrs = TRUE;
++		progress = FALSE;
++		pseudo_name = argv[2];
++		processors = 1;
++		fragment_buffer_size = data_buffer_size = 8;
++	} else
+ 		i = parse_options(argc, argv);
+ 
+ 	if((fd = open(argv[i], O_RDONLY)) == -1) {
+@@ -4518,6 +4712,9 @@
+ 
+ 	if(read_super(argv[i]) == FALSE)
+ 		EXIT_UNSQUASH("Can't find a valid SQUASHFS superblock on %s\n", argv[i]);
++
++	if(binary_pseudo && (sBlk.s.s_major != 4 || sBlk.s.inodes > BINARY_INODE_LIMIT))
++		EXIT_UNSQUASH("Unsupported filesystem version or inode count for binary pseudo export\n");
+ 
+ 	if(mkfs_time_opt) {
+ 		printf("%u\n", sBlk.s.mkfs_time);
+--- a/squashfs-tools/unsquashfs.h
++++ b/squashfs-tools/unsquashfs.h
+@@ -137,6 +137,7 @@
+ 	struct cache		*cache;
+ 	long long		block;
+ 	int			size;
++	int			decoded_size;
+ 	int			used;
+ 	int			error;
+ 	int			pending;
+@@ -192,6 +193,7 @@
+ 
+ 
+ struct squashfs_file {
++	unsigned int	inode_number;
+ 	int		fd;
+ 	int		blocks;
+ 	long long	file_size;
+@@ -342,4 +344,7 @@
+ 
+ /* date.c */
+ extern int exec_date(char *, unsigned int *);
++extern int binary_pseudo;
++void binary_directory_budget(long long size);
++
+ #endif
+--- a/squashfs-tools/unsquash-4.c
++++ b/squashfs-tools/unsquash-4.c
+@@ -362,6 +362,8 @@
+ 		block_start, offset);
+ 
+ 	*i = read_inode(block_start, offset);
++	if(binary_pseudo)
++		binary_directory_budget((*i)->data);
+ 
+ 	dir = malloc(sizeof(struct dir));
+ 	if(dir == NULL)
+--- /dev/null
++++ b/BINARY-PSEUDO-V1.md
+@@ -0,0 +1,41 @@
++# SquashFS binary pseudo stream, version 1
++
++Run `unsquashfs -pf-binary-v1 - IMAGE` for a complete SquashFS 4 export.
++The mode always uses strict error handling and writes only binary data to
++stdout. It does not extract files. Extended attributes are outside v1.
++
++The eight magic bytes are `53 51 46 53 42 49 4e 00`, followed by the
++unsigned 16-bit version 1. All numeric fields are little-endian. Each record
++begins with an unsigned 8-bit tag and an unsigned 32-bit body length.
++Integers are unsigned unless specified. Names and targets are raw byte
++strings without terminators. Paths are root-relative. The root path is empty.
++
++| Tag | Record | Body |
++| --- | --- | --- |
++| 1 | ENTRY | u64 inode ID, u32 POSIX mode including type, u32 uid, u32 gid, signed i64 mtime in seconds, u32 path length, path bytes, then type-specific fields |
++| 2 | METADATA_END | Empty |
++| 3 | DATA | u64 inode ID, u64 logical offset, u64 byte count, then that many decoded bytes |
++| 4 | HOLE | u64 inode ID, u64 logical offset, u64 byte count, with no payload |
++| 5 | FILE_END | u64 inode ID |
++| 6 | STREAM_END | Empty |
++
++ENTRY includes every path. Hard-link aliases share an inode ID and repeat
++the same inode metadata. For a regular file the extra field is its u64
++logical size. For a symlink the extra fields are a u32 target length and
++the target bytes. For a block or character device the extra fields are
++u32 major and u32 minor numbers. Directories, sockets, and FIFOs have
++no extra fields.
++
++METADATA_END follows all ENTRY records. Regular payloads follow, one inode
++at a time, with no interleaving. Positive-length DATA and HOLE records start
++at offset zero and cover the entire logical file contiguously. A hole reads
++as zeroes. FILE_END follows each unique regular inode, including empty files.
++STREAM_END follows successful completion of all payloads. The reader must
++require it, immediate EOF, and a successful producer exit.
++
++The exporter limits the filesystem inode and path entry counts to 131072
++each, framed metadata to 16 MiB, combined raw directory metadata across
++both walks to 32 MiB, and directory traversal to 128 levels including
++the root. It limits each file's block list to 1048576 blocks and the stream
++to 8388608 extents. These limits fail the export with a nonzero status.
++The decoder uses one worker and two 8 MiB block caches.

@@ -1,0 +1,416 @@
+--- a/sd/brick/launch.sh
++++ b/sd/brick/launch.sh
+@@ -9,7 +9,7 @@
+ # boot logo and splash, procd's services) went with it: the system is
+ # plastron, ours from the kernel up.
+ 
+-TORTOS_DIR=/mnt/SDCARD/Brickby
++TORTOS_DIR=/usr/share/tortos/card/Brickby
+ SDCARD=/mnt/SDCARD
+ 
+ export BIOS_PATH=$SDCARD/Bios
+@@ -17,6 +17,18 @@
+ export SAVES_PATH=$SDCARD/Saves
+ export CORES_PATH=$TORTOS_DIR/cores
+ export USERDATA_PATH=$SDCARD/.userdata/brick
++# Keep the old settings directory usable without renaming it.
++OLD_USERDATA=$SDCARD/.userdata/tg3040
++if [ -d "$OLD_USERDATA" ] && [ ! -e "$USERDATA_PATH" ]; then
++	USERDATA_PATH=$OLD_USERDATA
++fi
++export TORTOS_USERDATA=$USERDATA_PATH
++# Match the SSH init service. Keep compatible older installations intact.
++BRICKBY_DATA_DIR=$SDCARD/.userdata/brickby-app
++if [ ! -e "$BRICKBY_DATA_DIR" ] && [ -d "$SDCARD/Brickby" ] && [ ! -L "$SDCARD/Brickby" ]; then
++	BRICKBY_DATA_DIR=$SDCARD/Brickby
++fi
++export BRICKBY_DATA_DIR
+ export SHARED_USERDATA_PATH=$SDCARD/.userdata/shared
+ export LOGS_PATH=$USERDATA_PATH/logs
+ export HOME=$USERDATA_PATH
+@@ -38,18 +50,23 @@
+ # a process start, and on the Pixel they added up to 93 ms before the launcher
+ # started (measured 2026-10-01). The radios go in the background.
+ 
+-# The settings folder was named after TrimUI's model for the Brick, tg3040,
+-# until 2026-10-21. A card that still has it and not the new one has it renamed
+-# once, which on the same card costs nothing. With both there, neither is
+-# touched: merging two sets of settings is not a guess to make at boot.
+-OLD_USERDATA=$SDCARD/.userdata/tg3040
+-[ -d "$OLD_USERDATA" ] && [ ! -e "$USERDATA_PATH" ] &&
+-	mv "$OLD_USERDATA" "$USERDATA_PATH"
+-
+ # Only on a fresh card are any of these missing
+ for d in "$BIOS_PATH" "$ROMS_PATH" "$SAVES_PATH" "$USERDATA_PATH" "$LOGS_PATH" \
+-         "$SHARED_USERDATA_PATH"; do
+-	[ -d "$d" ] || mkdir -p "$d"
++         "$SHARED_USERDATA_PATH" "$BRICKBY_DATA_DIR"; do
++	[ -d "$d" ] || mkdir -p "$d" || exit 1
++done
++
++# Provision palettes only after the internal application-data path is selected.
++if ! sh "$TORTOS_DIR/provision-palettes.sh" "$SDCARD" "$TORTOS_DIR/factory-palettes"; then
++	printf '%s\n' "brickby: palette provisioning incomplete; will retry on next boot" > /dev/kmsg
++fi
++
++# Only provision import candidates. Authorization remains an explicit UI action.
++for d in "$SDCARD/Brickby" "$SDCARD/Brickby/ssh" "$SDCARD/Brickby/ssh/keys"; do
++	if [ -L "$d" ] || { [ ! -d "$d" ] && ! mkdir "$d"; }; then
++		printf '%s\n' "brickby: cannot provision SSH import directory: $d" > /dev/kmsg
++		break
++	fi
+ done
+ 
+ # One log per boot, carrying the launcher and everything it starts. Ten boots
+@@ -69,8 +81,8 @@
+ 	done
+ 	[ -f "$LOG.prev" ] && mv -f "$LOG.prev" "$LOG.1"
+ ) &
+-[ -d "$OLD_USERDATA" ] &&
+-	echo "launch: $OLD_USERDATA left as it is: $USERDATA_PATH is there too" >> "$LOG"
++IFS= read -r app_version < "$TORTOS_DIR/VERSION" || exit 1
++printf 'Brickby application %s from %s\n' "$app_version" "$TORTOS_DIR" >> "$LOG"
+ 
+ # The settings this script needs before TortOS runs, which TortOS writes out
+ # for it (there is no sqlite3 here to read its database). Sourced rather than
+@@ -79,7 +91,17 @@
+ WIFI=0
+ BLUETOOTH=0
+ BOOT_ENV=$USERDATA_PATH/boot.env
+-[ -f "$BOOT_ENV" ] && . "$BOOT_ENV"
++# boot.env is shared data; accept only the values the frontend writes.
++if [ -f "$BOOT_ENV" ]; then
++	while IFS= read -r setting; do
++		case "$setting" in
++			WIFI="'0'"|WIFI=0) WIFI=0 ;;
++			WIFI="'1'"|WIFI=1) WIFI=1 ;;
++			BLUETOOTH="'0'"|BLUETOOTH=0) BLUETOOTH=0 ;;
++			BLUETOOTH="'1'"|BLUETOOTH=1) BLUETOOTH=1 ;;
++		esac
++	done < "$BOOT_ENV"
++fi
+ 
+ # Wi-Fi at boot, when it was left on. The supplicant rejoins a saved network
+ # by itself, but nothing asks for an address: so once it has joined, the DHCP
+@@ -324,6 +346,9 @@
+ while : ; do
+ 	[ -x $BACKLIGHT ] && $BACKLIGHT on
+ 	now_s; START=$NOW
++	if [ "${BRICKBY_TRIAL:-}" = 1 ] && pidof ab08-wdt-good >/dev/null; then
++		unset BRICKBY_TRIAL
++	fi
+ 	./brickby.elf >> "$LOG" 2>&1
+ 	[ -f /tmp/tortos_poweroff ] && break
+ 	now_s; END=$NOW
+@@ -341,6 +366,8 @@
+ 	start_resident
+ done
+ sync
+-# ChaOS: an update installs at the next boot (src/update.h): boot again rather
+-# than power off
+-if [ -f /tmp/chaos_reboot ]; then reboot; else poweroff; fi
++# Failed trial startup must give the watchdog a chance to recover. An
++# explicit user shutdown still takes the normal path.
++if [ "${BRICKBY_TRIAL:-}" != 1 ] || [ -f /tmp/tortos_poweroff ]; then
++	poweroff
++fi
+--- a/src/device/brick.c
++++ b/src/device/brick.c
+@@ -65,7 +65,8 @@
+ #endif
+ 
+ 
+-const char *P_ROOT = BRICKBY_APP_DIR;
++#define NATIVE_APP "/usr/share/tortos/card/Brickby"
++const char *P_ROOT = NATIVE_APP;
+ const char *P_CARD = "/mnt/SDCARD";
+ const char *P_ROMS = "/mnt/SDCARD/Roms";
+ const char *P_USERDATA = "/mnt/SDCARD/.userdata/brick";
+@@ -73,9 +74,9 @@
+ /* Over The Hare's page. On the card rather than in the binary so it can be
+  * restyled with a text editor and a reload, which is the whole argument for
+  * a file-transfer feature existing at all. */
+-const char *P_WEB = BRICKBY_APP_DIR "/res/web";
+-
+-const char *P_FONT = BRICKBY_APP_DIR "/menu.ttf";
++const char *P_WEB = NATIVE_APP "/res/web";
++
++const char *P_FONT = NATIVE_APP "/menu.ttf";
+ 
+ SDL_Renderer *plat_renderer(void) { return ren; }
+ 
+@@ -231,7 +232,7 @@
+ bool plat_input_init(void)
+ {
+ 	char marker[512];
+-	snprintf(marker, sizeof marker, "%s/.input_debug", P_ROOT);
++	brickby_data_path(marker, sizeof marker, "/.input_debug");
+ 	dbg_input = getenv("TORTOS_INPUT_DEBUG") != NULL || access(marker, F_OK) == 0;
+ #ifdef __linux__
+ 	if (fd_pad < 0 || fd_keys < 0 || fd_power < 0) input_scan();
+--- a/src/main.c
++++ b/src/main.c
+@@ -482,6 +482,12 @@
+  * of the screen (1024x768 on the Brick; another size is scaled to it), drawn
+  * over the game with its transparency. Copied on from a computer, or sent
+  * with Over The Hare, whose Overlays folder is this one. */
++static const char *app_data_dir(void)
++{
++	const char *dir = getenv("BRICKBY_DATA_DIR");
++	return dir && *dir ? dir : P_ROOT;
++}
++
+ #define OVERLAYS_DIR "Overlays"
+ #define OVERLAY_MAX  64
+ 
+@@ -569,8 +575,9 @@
+ 	snprintf(d, sizeof d, "%s/%s", P_CARD, OVERLAYS_DIR);
+ 	mkdir(d, 0755);
+ 	/* Once a version (see overlay_seed) */
+-	seed = !db_get_str(db_lib(), "overlays.seeded.version", was, sizeof was, NULL) ||
+-	       strcmp(was, CHAOS_VERSION) != 0;
++	seed = !getenv("BRICKBY_DATA_DIR") &&
++	       (!db_get_str(db_lib(), "overlays.seeded.version", was, sizeof was, NULL) ||
++	        strcmp(was, CHAOS_VERSION) != 0);
+ 	if (seed) overlays_retire();
+ 	for (i = 0; i < a->sys.count; i++) {
+ 		/* ChaOS: PICO-8's too, for overlays of the player's own
+@@ -732,6 +739,14 @@
+ 
+ /* Does the overlay `file` (in the console's folder) frame the console's
+  * picture at Display Mode `mode`? */
++static void overlay_path(const app *a, int sys, const char *file, char *path, size_t n)
++{
++	overlay_dir(a, sys, path, n);
++	snprintf(path + strlen(path), n - strlen(path), "/%s", file);
++	if (getenv("BRICKBY_DATA_DIR") && access(path, F_OK) != 0)
++		snprintf(path, n, "%s/overlays/%s/%s", P_ROOT, a->sys.systems[sys].folder, file);
++}
++
+ static bool overlay_fits(const app *a, int sys, int mode, const char *file)
+ {
+ 	char path[LIB_PATH * 3];
+@@ -739,8 +754,7 @@
+ 	int d[4], k;
+ 
+ 	if (!overlay_game_rect(a, sys, mode, &g)) return true;
+-	overlay_dir(a, sys, path, sizeof path);
+-	snprintf(path + strlen(path), sizeof path - strlen(path), "/%s", file);
++	overlay_path(a, sys, file, path, sizeof path);
+ 	if (!overlay_window(path, &w)) return false;
+ 	d[0] = w.x - g.x;
+ 	d[1] = w.y - g.y;
+@@ -765,17 +779,29 @@
+ 	DIR *dir;
+ 	int n = 0;
+ 
+-	overlay_dir(a, sys, d, sizeof d);
+-	if (!(dir = opendir(d))) return 0;
+-	while ((e = readdir(dir)) && n < max) {
+-		const char *dot = strrchr(e->d_name, '.');
+-
+-		if (e->d_name[0] == '.' || !dot || strcasecmp(dot, ".png")) continue;
+-		if (strlen(e->d_name) >= 256) continue;
+-		if (!overlay_fits(a, sys, a->view[sys].dmode, e->d_name)) continue;
+-		snprintf(out[n++], 256, "%s", e->d_name);
+-	}
+-	closedir(dir);
++	for (int shipped = 0; shipped <= (getenv("BRICKBY_DATA_DIR") != NULL); shipped++) {
++		if (shipped)
++			snprintf(d, sizeof d, "%s/overlays/%s", P_ROOT, a->sys.systems[sys].folder);
++		else
++			overlay_dir(a, sys, d, sizeof d);
++		if (!(dir = opendir(d))) continue;
++		while (n < max && (e = readdir(dir))) {
++			const char *dot = strrchr(e->d_name, '.');
++
++			if (e->d_name[0] == '.' || !dot || strcasecmp(dot, ".png")) continue;
++			if (strlen(e->d_name) >= 256) continue;
++			if (shipped) {
++				char override[LIB_PATH * 3];
++				overlay_dir(a, sys, override, sizeof override);
++				snprintf(override + strlen(override), sizeof override - strlen(override),
++				         "/%s", e->d_name);
++				if (access(override, F_OK) == 0) continue;
++			}
++			if (!overlay_fits(a, sys, a->view[sys].dmode, e->d_name)) continue;
++			snprintf(out[n++], 256, "%s", e->d_name);
++		}
++		closedir(dir);
++	}
+ 	qsort(out, (size_t)n, sizeof *out, overlay_name_cmp);
+ 	return n;
+ }
+@@ -796,8 +822,7 @@
+ 	char path[LIB_PATH * 3];
+ 
+ 	if (!v->overlay[0]) return NULL;
+-	overlay_dir(a, sys, path, sizeof path);
+-	snprintf(path + strlen(path), sizeof path - strlen(path), "/%s", v->overlay);
++	overlay_path(a, sys, v->overlay, path, sizeof path);
+ 	if (!file_nonempty(path)) return NULL;
+ 	if (!overlay_fits(a, sys, v->dmode, v->overlay)) return NULL;
+ 	look_overlay_label(v->overlay, buf, n);
+@@ -838,8 +863,7 @@
+ 	int y;
+ 
+ 	if (!v->overlay[0] || !overlay_fits(a, sys, v->dmode, v->overlay)) return false;
+-	overlay_dir(a, sys, path, sizeof path);
+-	snprintf(path + strlen(path), sizeof path - strlen(path), "/%s", v->overlay);
++	overlay_path(a, sys, v->overlay, path, sizeof path);
+ 	if (!(raw = IMG_Load(path))) {
+ 		fprintf(stderr, "overlay: cannot load %s: %s\n", path, IMG_GetError());
+ 		return false;
+@@ -922,7 +946,7 @@
+     int i = db_get_int(db_dev(), GB_PALETTE_KEY, 0);
+     g_gb_palette = i >= 0 && i < GB_PALETTE_COUNT ? i : 0;
+     gb_import_n = 0;
+-    snprintf(dir, sizeof dir, "%s/palettes", P_ROOT);
++    snprintf(dir, sizeof dir, "%s/Brickby/palettes", P_CARD);
+     mkdir(dir, 0755);
+     d = opendir(dir);
+     if (d) {
+@@ -3596,7 +3620,7 @@
+ 	char p[CFG_STR * 2];
+ 	sysview *v = &a->view[a->sys_cursor];
+ 	FILE *f;
+-	snprintf(p, sizeof p, "%s/.last", P_ROOT);
++	snprintf(p, sizeof p, "%s/.last", app_data_dir());
+ 	f = atomic_open(p, 0644);
+ 	if (!f) return;
+ 	fprintf(f, "%s\n%s\n", a->sys.systems[a->sys_cursor].tag,
+@@ -3615,7 +3639,7 @@
+  * Beside `.last` and in the same shape, because it is the same two facts. */
+ static void playing_path(char *out, size_t n)
+ {
+-	snprintf(out, n, "%s/.playing", P_ROOT);
++	snprintf(out, n, "%s/.playing", app_data_dir());
+ }
+ 
+ static void playing_set(app *a)
+@@ -3688,7 +3712,7 @@
+  * particular, a locked title with no autosave is still a valid target. */
+ static void activity_path(char *path, size_t n)
+ {
+-    snprintf(path,n,"%s/%s",P_ROOT,ACTIVITY_LOCK_FILE);
++    snprintf(path,n,"%s/%s",app_data_dir(),ACTIVITY_LOCK_FILE);
+ }
+ static bool activity_find_game(app *a)
+ {
+@@ -3771,7 +3795,7 @@
+ {
+ 	char p[CFG_STR * 2], tag[64] = { 0 }, file[LIB_PATH] = { 0 };
+ 	FILE *f;
+-	snprintf(p, sizeof p, "%s/.last", P_ROOT);
++	snprintf(p, sizeof p, "%s/.last", app_data_dir());
+ 	f = fopen(p, "r");
+ 	if (!f) return;
+ 	if (fgets(tag, sizeof tag, f)) tag[strcspn(tag, "\r\n")] = 0;
+@@ -12333,7 +12357,7 @@
+             rows[n++] = (menu_row){ u->labels[i], u->shortfp[i], true, .opens = true };
+         if (!n) rows[n++] = MENU_NOTE(u->importing ? "No valid .pub files found" : "No authorized keys");
+     } else rows[n++] = MENU_NOTE(ssh_keys_message(u->result));
+-    if (u->importing) rows[n++] = MENU_NOTE("ChaOS/ssh/keys/*.pub");
++    if (u->importing) rows[n++] = MENU_NOTE(SSH_IMPORT_HINT);
+     if (u->note[0]) rows[n++] = MENU_NOTE(u->note);
+     return n;
+ }
+@@ -12371,10 +12395,6 @@
+     u->importing = importing;
+     if (!devtools_prepare(DEVTOOLS_SERVICE)) u->result = SSH_KEYS_IO;
+     else {
+-        if (importing) {
+-            (void)mkdir(BRICKBY_APP_DIR "/ssh", 0755);
+-            (void)mkdir(SSH_IMPORT_DIR, 0755);
+-        }
+         devkeys_reload(u);
+         if (importing && u->skipped)
+             snprintf(u->note, sizeof u->note, "%u invalid, duplicate or excess files skipped", u->skipped);
+@@ -15477,8 +15497,7 @@
+ 
+ 	if (c->ov) { SDL_DestroyTexture(c->ov); c->ov = NULL; }
+ 	if (!overlay_label(a, o, buf, sizeof buf)) return;
+-	overlay_dir(a, o, path, sizeof path);
+-	snprintf(path + strlen(path), sizeof path - strlen(path), "/%s", a->view[o].overlay);
++	overlay_path(a, o, a->view[o].overlay, path, sizeof path);
+ 	if (!(sf = IMG_Load(path))) return;
+ 	c->ov = SDL_CreateTextureFromSurface(a->r, sf);
+ 	SDL_FreeSurface(sf);
+@@ -16454,7 +16473,7 @@
+     if (key != IN_ACCEPT) return MENU_STAY;
+     if (sel == 2) return MENU_DONE;
+     if (sel != 3 || u->removed) return MENU_STAY;
+-    snprintf(dir, sizeof dir, "%s/palettes", P_ROOT);
++    snprintf(dir, sizeof dir, "%s/Brickby/palettes", P_CARD);
+     if (!gbp_remove(dir, u->file)) {
+         u->status = "Could not remove file";
+         return MENU_STAY;
+@@ -17658,8 +17677,7 @@
+ 			char path[LIB_PATH * 3];
+ 			SDL_Surface *img, *full;
+ 
+-			overlay_dir(a, o, path, sizeof path);
+-			snprintf(path + strlen(path), sizeof path - strlen(path), "/%s", a->view[o].overlay);
++			overlay_path(a, o, a->view[o].overlay, path, sizeof path);
+ 			if ((img = IMG_Load(path))) {
+ 				full = SDL_CreateRGBSurfaceWithFormat(0, TORTOS_SCREEN_W, TORTOS_SCREEN_H, 32, SDL_PIXELFORMAT_ARGB8888);
+ 				if (full) {
+@@ -25672,7 +25690,15 @@
+ 		if (out) fclose(out);
+ 		if (in) fclose(in);
+ 	}
+-	if (p8_check(dir) == P8_READY || !p8_find_zip(dir, zip, sizeof zip)) return;
++	if (p8_check(dir) == P8_READY) return;
++	if (getenv("BRICKBY_DATA_DIR")) {
++		/* Preserve a player-supplied half of an existing engine pair. */
++		snprintf(p, sizeof p, "%s/pico8_64", dir);
++		if (lstat(p, &st) == 0) return;
++		snprintf(p, sizeof p, "%s/pico8.dat", dir);
++		if (lstat(p, &st) == 0) return;
++	}
++	if (!p8_find_zip(dir, zip, sizeof zip)) return;
+ 	{
+ 		char stage[LIB_PATH + 32];
+ 		pid_t pid;
+--- a/src/brickby-paths.h
++++ b/src/brickby-paths.h
+@@ -1,6 +1,18 @@
+ /* SPDX-License-Identifier: GPL-3.0-or-later */
+ #ifndef BRICKBY_PATHS_H
+ #define BRICKBY_PATHS_H
++#include <stdlib.h>
++#include <stdio.h>
++
+ #define BRICKBY_APP_NAME "Brickby"
+ #define BRICKBY_APP_DIR "/mnt/SDCARD/" BRICKBY_APP_NAME
++
++/* Legacy installs keep the original card paths. Native startup selects
++ * the writable directory before launching the frontend. */
++static inline const char *brickby_data_path(char *path, size_t size, const char *suffix)
++{
++	const char *dir = getenv("BRICKBY_DATA_DIR");
++	snprintf(path, size, "%s%s", dir && *dir ? dir : BRICKBY_APP_DIR, suffix);
++	return path;
++}
+ #endif
+--- a/src/ssh_keys.h
++++ b/src/ssh_keys.h
+@@ -6,6 +6,7 @@
+ #include "brickby-paths.h"
+ #define SSH_KEY_DIR "/var/lib/state/brickby-ssh"
+ #define SSH_IMPORT_DIR BRICKBY_APP_DIR "/ssh/keys"
++#define SSH_IMPORT_HINT "BRICKBY/Brickby/ssh/keys/"
+ #define SSH_KEY_MAX 24
+ #define SSH_KEY_LINE 2048
+ #define SSH_FP_SIZE 51
+--- a/src/developer_tools.h
++++ b/src/developer_tools.h
+@@ -7,7 +7,7 @@
+ #include "brickby-paths.h"
+ 
+ #define DEVTOOLS_SERVICE "/etc/init.d/brickby-ssh"
+-#define DEVTOOLS_BOOT_MARKER BRICKBY_APP_DIR "/ssh.enabled"
++#define DEVTOOLS_BOOT_MARKER brickby_data_path((char[256]){0}, 256, "/ssh.enabled")
+ 
+ typedef enum { DEVTOOLS_UNKNOWN = -1, DEVTOOLS_OFF = 0, DEVTOOLS_ON = 1 } devtools_state;
+ bool devtools_available(void);

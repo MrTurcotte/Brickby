@@ -1,0 +1,147 @@
+#!/bin/sh
+# Brickby SSH service. Boot preference and runtime state are independent.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+STATE=/var/lib/state
+DIR=$STATE/brickby-ssh
+KEY=$DIR/dropbear_ed25519_host_key
+AUTHORIZED=$DIR/authorized_keys
+PID=/run/brickby-ssh.pid
+LOCK=/run/brickby-ssh.lock
+APP_DATA=/mnt/SDCARD/.userdata/brickby-app
+LEGACY_APP=/mnt/SDCARD/Brickby
+if [ ! -e "$APP_DATA" ] && [ -d "$LEGACY_APP" ] && [ ! -L "$LEGACY_APP" ]; then
+    APP_DATA=$LEGACY_APP
+fi
+ENABLE=$APP_DATA/ssh.enabled
+DROPBEAR=/usr/sbin/dropbear
+PORT=22
+
+mount_state() {
+    grep -q " $STATE " /proc/mounts && return 0
+    for p in /sys/class/block/mmcblk0p*; do
+        grep -q '^PARTNAME=plastron-state$' \
+            "$p/uevent" 2>/dev/null || continue
+        mount -t ext4 -o noatime \
+            "/dev/${p##*/}" "$STATE" && return 0
+    done
+    return 1
+}
+
+prepare() {
+    mount_state || return 1
+    umask 077
+    mkdir -p "$DIR" && chmod 700 "$DIR" || return 1
+    if [ ! -e "$AUTHORIZED" ]; then
+        (set -C; : > "$AUTHORIZED") || return 1
+    fi
+    chmod 600 "$AUTHORIZED"
+}
+
+# Match only Dropbear processes belonging to this service. Its re-executed
+# connection handlers retain the -P argument (as observed on the Brick).
+# The executable check also prevents a stale pidfile killing an unrelated PID.
+is_ours() {
+    case "$1" in ''|*[!0-9]*|0|1) return 1 ;; esac
+    [ "$(readlink "/proc/$1/exe" 2>/dev/null)" = \
+      "$(readlink -f "$DROPBEAR")" ] || return 1
+    tr '\000' '\n' 2>/dev/null < "/proc/$1/cmdline" | \
+        awk -v pidfile="$PID" '
+            prev == "-P" && $0 == pidfile { found = 1 }
+            { prev = $0 }
+            END { exit !found }'
+}
+
+running() {
+    [ -s "$PID" ] && is_ours "$(cat "$PID")"
+}
+
+sessions() {
+    for p in /proc/[0-9]*; do
+        [ -d "$p" ] || continue
+        n=${p##*/}
+        if is_ours "$n"; then printf '%s\n' "$n"; fi
+    done
+}
+
+start() {
+    running && return 0
+    prepare || return 1
+    if [ ! -s "$AUTHORIZED" ]; then
+        echo 'SSH not started: import an authorized public key first.' >&2
+        return 1
+    fi
+    rm -f "$PID" || return 1
+    if [ ! -s "$KEY" ]; then
+        rm -f "$KEY.new" || return 1
+        dropbearkey -t ed25519 -f "$KEY.new" || return 1
+        mv "$KEY.new" "$KEY" || return 1
+        sync
+    fi
+    "$DROPBEAR" -s -j -k -D "$DIR" -r "$KEY" -P "$PID" -p "$PORT" || return 1
+    for n in 1 2 3; do
+        running && return 0
+        sleep 1
+    done
+    running
+}
+
+stop() {
+    # Stop accepting new connections before terminating existing sessions.
+    if running; then kill "$(cat "$PID")" 2>/dev/null || :; fi
+    for attempt in 1 2 3; do
+        pids=$(sessions)
+        [ -n "$pids" ] || { rm -f "$PID"; return $?; }
+        for p in $pids; do
+            if is_ours "$p"; then kill "$p" 2>/dev/null || :; fi
+        done
+        sleep 1
+    done
+    # Bound shutdown even if a connection handler ignores TERM.
+    for p in $(sessions); do
+        if is_ours "$p"; then kill -KILL "$p" 2>/dev/null || :; fi
+    done
+    sleep 1
+    if [ -n "$(sessions)" ]; then
+        echo 'SSH stop failed: service processes remain.' >&2
+        return 1
+    fi
+    rm -f "$PID"
+}
+
+lock_service() {
+    if ! mkdir "$LOCK" 2>/dev/null; then
+        echo 'SSH service busy.' >&2
+        return 1
+    fi
+    trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+    trap 'exit 1' HUP INT TERM
+}
+
+case "$1" in
+    boot)
+        [ -f "$ENABLE" ] || exit 0
+        "$0" start </dev/null >/tmp/brickby-ssh.log 2>&1 &
+        ;;
+    prepare|start|stop|restart)
+        lock_service || exit 1
+        case "$1" in
+            prepare) prepare ;;
+            start) start ;;
+            stop) stop ;;
+            restart) stop && start ;;
+        esac
+        ;;
+    status)
+        if running; then
+            echo 'SSH running'
+        else
+            echo 'SSH stopped'
+            exit 1
+        fi
+        ;;
+    *)
+        echo "Usage: $0 boot|prepare|start|stop|restart|status" >&2
+        exit 1
+        ;;
+esac
