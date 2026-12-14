@@ -76,4 +76,32 @@ The complete firmware distribution is intended for non-commercial use.
 Commercial games, console BIOS files and the proprietary PICO-8
 application are not supplied as user content.
 
+## AI Contributions
+
+The following ChatGPT AI Contributors were involved in the development of Brickby:
+
+- Bit
+- Byte
+- Dot
+- Nibble
+- Nix
+- Hex
+- Sprocket
+- Latch
+- Flint
+- Rivet
+- Keel
+
+### AUTHOR'S NOTE
+
+While AI is currently controversial, the previous work of ChaOS and TortOS explicitly used AI from Claude.  For Brickby, AI contributors exponentially increase development speed and accuracy.  Every line of code is inspected.  Every feature is thoroughly tested.  THOROUGHLY TESTED.  The number of times Brickby was intentionally broken to ensure it was resilient as possible came very close to breaking my brain.  The code has been thoroughly examined.  
+
+Brickby is the most solid and resilient OS for the TrimUI Brick I've found.
+
+## Special Thanks
+
+Special thanks to my son, a special tester.  He picked up a Brick, turned it on, and launched a game of Tetris.  
+
+Thank you for your help testing.  You're my guy!
+
 See also [supplemental release notices](RELEASE-NOTICES.md).
