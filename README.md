@@ -84,6 +84,7 @@ The following ChatGPT AI Contributors were involved in the development of Brickb
 - Byte
 - Dot
 - Nibble
+- Goblin
 - Nix
 - Hex
 - Sprocket
